@@ -1,0 +1,546 @@
+"""Prepare a disposable Wii diagnostic card. Run as python -m tools.wii_probe."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import tempfile
+import zlib
+
+from ps2wii import IsoImage, boot_executable, boot_path, overlay_layout_hash
+
+
+# Fixed 4 GiB FAT32 superfloppy. Clusters 2..4 hold /, /apps and /apps/ps2wii.
+SECTOR = 512
+SECTORS = 8388608
+SPC = 16
+CLUSTER = SECTOR * SPC
+RESERVED = 32
+FAT_SECTORS = 4092
+DATA = RESERVED + 2 * FAT_SECTORS
+LIMIT = (SECTORS - DATA) // SPC + 2
+ISO_CLUSTER = 5
+EOC = 0x0FFFFFFF
+STAMP = b"PS2Wii probe v1\0"
+
+
+def position(cluster: int) -> int:
+    if not 2 <= cluster < LIMIT:
+        raise ValueError("Invalid cluster or insufficient space on the 4 GiB diagnostic card")
+    return (DATA + (cluster - 2) * SPC) * SECTOR
+
+
+def transfer(source, count, target=None):
+    digest = hashlib.sha256()
+    while count:
+        block = source.read(min(2 << 20, count))
+        if not block:
+            raise ValueError("Short read while staging the diagnostic card")
+        if target is not None:
+            target.write(block)
+        digest.update(block)
+        count -= len(block)
+    return digest.hexdigest()
+
+
+def initialize(folder: Path, iso_path: Path):
+    with IsoImage(iso_path) as iso:
+        _, entry, _ = boot_executable(iso)
+        elf = iso.read_entry(entry, limit=32 << 20)
+        argument = (boot_path(iso) + "\n").encode("ascii")
+        size = iso.file_size
+    if size > (LIMIT - ISO_CLUSTER) * CLUSTER:
+        raise ValueError("Disc exceeds available space on the 4 GiB diagnostic card")
+    folder.mkdir(parents=True, exist_ok=False)
+    nonce = os.urandom(16)
+    # This reserved sector ties subsequent writes to our own scratch file.
+    with (folder / "sd.raw").open("x+b") as card, iso_path.open("rb") as source:
+        card.truncate(SECTORS * SECTOR)
+        card.seek(2 * SECTOR)
+        card.write(STAMP + nonce)
+        card.seek(position(ISO_CLUSTER))
+        digest = transfer(source, size, card)
+        card.seek(position(ISO_CLUSTER))
+        if digest != transfer(card, size):
+            raise ValueError("Disc copy failed SHA-256 readback")
+    (folder / "game.elf").write_bytes(elf)
+    (folder / "boot.txt").write_bytes(argument)
+    info = {"nonce": nonce.hex(), "size": size, "sha256": digest,
+            "elf_sha256": hashlib.sha256(elf).hexdigest(), "boot_sha256": hashlib.sha256(argument).hexdigest()}
+    (folder / "disc.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+    print(f"Verified disc copy ({size} bytes, SHA-256 {digest}). Stage a strict Wii build next.")
+
+
+def short_entry(alias, cluster, size=None):
+    row = bytearray(32)
+    struct.pack_into("<11sB", row, 0, alias.encode("ascii"), 16 if size is None else 32)
+    struct.pack_into("<H", row, 20, cluster >> 16)
+    struct.pack_into("<HI", row, 26, cluster & 65535, size or 0)
+    return bytes(row)
+
+
+def long_name(name, alias):
+    checksum = 0
+    for value in alias.encode("ascii"):
+        checksum = (((checksum & 1) << 7) + (checksum >> 1) + value) & 255
+    chars = name.encode("utf-16le") + b"\0\0"
+    count = (len(chars) + 25) // 26
+    rows = bytearray()
+    for i in range(count, 0, -1):
+        part = chars[26 * (i - 1):26 * i].ljust(26, b"\xff")
+        rows += struct.pack("<B10sBBB12sH4s", i | (64 if i == count else 0),
+                            part[:10], 15, 0, checksum, part[10:22], 0, part[22:])
+    return rows
+
+
+def write_volume(card, fat, first_free):
+    boot = bytearray(SECTOR)
+    struct.pack_into("<3s8sHBHB", boot, 0, b"\xeb\x58\x90", b"MSWIN4.1", SECTOR, SPC, RESERVED, 2)
+    boot[21] = 0xf8
+    struct.pack_into("<HHIII", boot, 24, 63, 255, 0, SECTORS, FAT_SECTORS)
+    struct.pack_into("<IHH", boot, 44, 2, 1, 6)
+    struct.pack_into("<BBB I 11s8s", boot, 64, 128, 0, 41, 0x50535749, b"PS2WII     ", b"FAT32   ")
+    boot[510:] = b"\x55\xaa"
+    info = bytearray(SECTOR)
+    struct.pack_into("<I", info, 0, 0x41615252)
+    struct.pack_into("<III", info, 484, 0x61417272, LIMIT - first_free, first_free)
+    info[510:] = b"\x55\xaa"
+    for sector in (0, 6):
+        card.seek(sector * SECTOR)
+        card.write(boot + info)
+    card.seek(RESERVED * SECTOR)
+    card.write(fat)
+    card.write(fat)
+
+
+def overlay_files(build):
+    package = build / "ps2wii-overlays"
+    index = (package / "overlays.idx").read_bytes()
+    if len(index) < 24:
+        raise ValueError("Truncated Wii overlay index")
+    magic, version, base, capacity, count, units = struct.unpack_from(">4s5I", index)
+    record_bytes = 176 if version == 1 else 180
+    if (magic != b"P2WI" or version not in (1, 2) or not 0 < count <= 4096
+            or base != 0x922E0000 or capacity != 17 << 20
+            or not 0 < units <= 65536 or len(index) != 24 + record_bytes * count + 76 * units):
+        raise ValueError("Invalid Wii overlay index")
+    files = {}
+    aliases = set()
+    for number in range(count):
+        start = 24 + number * record_bytes
+        _, _, size, memory, crc, raw = struct.unpack_from(">64s4I96s", index, start)
+        offset = 0 if version == 1 else struct.unpack_from(">I", index, start + 176)[0]
+        if offset % 32 or offset + memory > capacity:
+            raise ValueError("Overlay outside the reserved Wii memory range")
+        name = raw.split(b"\0", 1)[0].decode("ascii")
+        if not re.fullmatch(r"overlays/[A-Za-z0-9_.-]+\.bin", name) or name.lower() in aliases:
+            raise ValueError("Invalid or duplicate overlay path")
+        aliases.add(name.lower())
+        path = package / name
+        if not 0 < size <= memory or path.stat().st_size != size or zlib.crc32(path.read_bytes()) != crc:
+            raise ValueError(f"Overlay does not match its index: {name}")
+        files[name] = path
+    index_layout(index)  # Also check every callable entry before staging.
+    return package / "overlays.idx", files
+
+
+def stage(folder: Path, build: Path, verify_disc=False):
+    """Reset a disposable card's filesystem, preserving only the verified disc extent."""
+    info = json.loads((folder / "disc.json").read_text(encoding="utf-8"))
+    size = info["size"]
+    nonce = bytes.fromhex(info["nonce"])
+    stamp = (build / "wii-runner-overlay-aot" / ".ps2wii-build-config").read_text().splitlines()
+    if not {"STRICT_AOT=1", "CODE_OVERLAYS=1", "BOOT_DIAGNOSTICS=1"}.issubset(stamp):
+        raise ValueError("The probe requires a strict AOT diagnostic build with overlays")
+    settings = dict(row.split("=", 1) for row in stamp if "=" in row)
+    report = Path(settings["PS2WII_GENERATED"]).parent / "translation.json"
+    if json.loads(report.read_text(encoding="utf-8"))["source_sha256"] != info["elf_sha256"]:
+        raise ValueError("The translated program does not match the disc's boot ELF")
+    dol = build / "ps2wii-overlay-aot-probe.dol"
+    index, overlays = overlay_files(build)
+    files = {"GAME.ELF": folder / "game.elf", "BOOT.TXT": folder / "boot.txt",
+             "BOOT.DOL": dol, "OVERLAYS.IDX": index, **overlays}
+    for name, field in (("GAME.ELF", "elf_sha256"), ("BOOT.TXT", "boot_sha256")):
+        if hashlib.sha256(files[name].read_bytes()).hexdigest() != info[field]:
+            raise ValueError(f"{name} changed since initialization")
+    image = folder / "sd.raw"
+    if image.is_symlink() or image.stat().st_nlink != 1 or image.stat().st_size != SECTORS * SECTOR:
+        raise ValueError("Expected a private 4 GiB scratch image")
+    if len(nonce) != 16 or not 0 < size < SECTORS * SECTOR:
+        raise ValueError("Invalid scratch image metadata")
+    fat = bytearray(FAT_SECTORS * SECTOR)
+    struct.pack_into("<5I", fat, 0, 0x0ffffff8, 0xffffffff, EOC, EOC, EOC)
+    cursor = ISO_CLUSTER
+
+    def allocate(length):
+        nonlocal cursor
+        start = cursor
+        cursor += (length + CLUSTER - 1) // CLUSTER
+        if length <= 0 or cursor >= LIMIT:
+            raise ValueError("Empty file or insufficient space on the diagnostic card")
+        for c in range(start, cursor):
+            struct.pack_into("<I", fat, c * 4, c + 1 if c + 1 < cursor else EOC)
+        return start
+
+    app = short_entry(".          ", 4) + short_entry("..         ", 3)
+    app += short_entry("GAME    ISO", allocate(size), size)
+    extents = {}
+    banks = bytearray()
+    for number, (name, path) in enumerate(files.items()):
+        length = path.stat().st_size
+        first = allocate(length)
+        extents[name] = first, length
+        if name in overlays:
+            alias = f"OVL{number:05d}BIN"
+            banks += long_name(path.name, alias) + short_entry(alias, first, length)
+        else:
+            stem, ext = name.split(".")
+            app += short_entry(f"{stem:8}{ext:3}", first, length)
+    bank_dir = allocate(96 + len(banks))
+    banks = short_entry(".          ", bank_dir) + short_entry("..         ", 4) + banks
+    app += short_entry("OVERLAYS   ", bank_dir)
+    dirs = {2: short_entry("APPS       ", 3),
+            3: short_entry(".          ", 3) + short_entry("..         ", 0) + short_entry("PS2WII     ", 4),
+            4: app, bank_dir: banks}
+    hashes = {"GAME.ISO": info["sha256"]}
+    with image.open("r+b") as card:
+        card.seek(2 * SECTOR)
+        if card.read(len(STAMP) + 16) != STAMP + nonce:
+            raise ValueError("Image does not belong to this probe directory")
+        if verify_disc:
+            card.seek(position(ISO_CLUSTER))
+            if transfer(card, size) != info["sha256"]:
+                raise ValueError("Cached disc has changed")
+        # A failed restage must not leave a manifest authorizing a partial package.
+        (folder / "staged.json").unlink(missing_ok=True)
+        for name, (cluster, length) in extents.items():
+            card.seek(position(cluster))
+            with files[name].open("rb") as source:
+                hashes[name] = transfer(source, length, card)
+            card.seek(position(cluster))
+            if transfer(card, length) != hashes[name]:
+                raise ValueError(f"SHA-256 readback failed for {name}")
+        for cluster, payload in dirs.items():
+            card.seek(position(cluster))
+            card.write(payload.ljust((len(payload) // CLUSTER + 1) * CLUSTER, b"\0"))
+        write_volume(card, fat, cursor)
+    (folder / "staged.json").write_text(json.dumps(hashes, indent=2) + "\n", encoding="utf-8")
+    print(f"Read back {len(files)} files and {'verified' if verify_disc else 'reused'} the disc copy.")
+    print("DOL SHA-256", hashes["BOOT.DOL"])
+
+
+def run(folder: Path, build: Path, dolphin: Path, seconds: int):
+    """Boot only the staged Wii executable, with an isolated, temporary profile."""
+    if not 1 <= seconds <= 3600:
+        raise ValueError("Choose a run duration between 1 and 3600 seconds")
+    image = (folder / "sd.raw").resolve(strict=True)
+    dol = (build / "ps2wii-overlay-aot-probe.dol").resolve(strict=True)
+    manifest = json.loads((folder / "staged.json").read_text(encoding="utf-8"))
+    if hashlib.sha256(dol.read_bytes()).hexdigest() != manifest["BOOT.DOL"]:
+        raise ValueError("Build changed after staging. Stage the new DOL and overlays together")
+    info = json.loads((folder / "disc.json").read_text(encoding="utf-8"))
+    with image.open("rb") as card:
+        card.seek(2 * SECTOR)
+        if card.read(len(STAMP) + 16) != STAMP + bytes.fromhex(info["nonce"]):
+            raise ValueError("Image does not belong to this probe directory")
+        card.seek(position(4))
+        directory = card.read(CLUSTER).upper()
+        if b"RUNTRACELOG" in directory or b"RUNTRACEBAK" in directory:
+            raise ValueError("Existing run trace. Inspect it and stage a fresh run first")
+    with tempfile.TemporaryDirectory(dir=folder, prefix="wii-profile-") as profile:
+        config = Path(profile) / "Config"
+        config.mkdir()
+        (config / "Dolphin.ini").write_text(
+            f"[General]\nISOPaths = 0\nWiiSDCardPath = {image}\n"
+            "[Interface]\nConfirmStop = False\n[Core]\nWiiSDCard = True\n"
+            "WiiSDCardEnableFolderSync = False\n[Analytics]\nEnabled = False\nPermissionAsked = True\n",
+            encoding="utf-8")
+        args = [str(dolphin.resolve(strict=True)), "-b", "-e", str(dol), "-u", str(Path(profile).resolve()),
+                "-C", "Dolphin.Core.WiiSDCard=True", "-C", f"Dolphin.General.WiiSDCardPath={image}",
+                "-C", "Dolphin.Core.WiiSDCardEnableFolderSync=False", "-C", "Dolphin.Interface.ConfirmStop=False"]
+        startup = None
+        if os.name == "nt":
+            startup = subprocess.STARTUPINFO()
+            startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startup.wShowWindow = subprocess.SW_HIDE
+        process = subprocess.Popen(args, startupinfo=startup)
+        try:
+            print(f"Testing Wii DOL in isolated Dolphin process {process.pid}", flush=True)
+            try:
+                status = process.wait(timeout=seconds)
+                if status:
+                    raise ValueError(f"Dolphin exited early with status {status}")
+            except subprocess.TimeoutExpired:
+                print("Reached the diagnostic time limit")
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            print(f"Closed Dolphin process {process.pid}", flush=True)
+
+
+def index_layout(index: bytes):
+    if len(index) < 24:
+        raise ValueError("Truncated overlay layout")
+    magic, version, _, _, chunks, units = struct.unpack_from(">4s5I", index)
+    stride = 176 if version == 1 else 180
+    if (magic != b"P2WI" or version not in (1, 2) or not 0 < chunks <= 4096 or not 0 < units <= 65536
+            or len(index) != 24 + chunks * stride + units * 76):
+        raise ValueError("Invalid overlay layout")
+    layout, payloads, seen = {}, {}, set()
+    for i in range(chunks):
+        name, chunk, size = struct.unpack_from(">64sII", index, 24 + i * stride)
+        key = name.split(b"\0", 1)[0].decode("ascii"), chunk
+        if not key[0] or b"\0" not in name:
+            raise ValueError("Invalid overlay module name")
+        if key in layout:
+            raise ValueError("Duplicate overlay chunk")
+        layout[key] = []
+        payloads[key] = size
+    for i in range(units):
+        name, unit, chunk, offset = struct.unpack_from(">64sIII", index, 24 + chunks * stride + i * 76)
+        key = name.split(b"\0", 1)[0].decode("ascii"), chunk
+        if key not in layout:
+            raise ValueError("Overlay unit references an unknown chunk")
+        if offset % 4 or offset + 4 > payloads[key]:
+            raise ValueError("Overlay entry is unaligned or outside the code payload")
+        identity = (key[0], unit)
+        if identity in seen:
+            raise ValueError("Duplicate overlay unit")
+        seen.add(identity)
+        layout[key].append(unit)
+    return overlay_layout_hash(layout)
+
+
+def trace_summary(trace: bytes):
+    """Report observations in the retained ring only. Never infer playability."""
+    lines = trace.decode("utf-8", "replace").splitlines()
+    samples = [re.fullmatch(r"guest_(?:progress|watch|no_progress) frame=(\d+) pc=([0-9A-Fa-f]{8}) dispatch=(\d+) rendered=(\d+)", line)
+               for line in lines]
+    last = next((match for match in reversed(samples) if match), None)
+    totals = next((m for line in reversed(lines)
+                   if (m := re.fullmatch(r"overlay_totals references=(\d+) reads=(\d+)", line))), None)
+    display = next((m for line in reversed(lines)
+                    if (m := re.fullmatch(r"display_sample copy=(\d+) primitives=(\d+) rgb=([0-9A-F]{6})", line))), None)
+    return {
+        "runner_boot_observed": "boot_complete" in lines,
+        "vector_call_masks_passed": "vector_call_masks_passed" in lines,
+        "static_dispatch_observed": any(line.startswith("ee_static_dispatch_pc_") for line in lines),
+        "overlay_return_observed": any(line.startswith("overlay_return ") for line in lines),
+        "overlay_reuse_observed": "overlay_resident_reuse" in lines,
+        "overlay_caller_restored": "overlay_caller_restored" in lines,
+        "overlay_profile_truncated": "overlay_profile_truncated" in lines,
+        "overlay_references": int(totals[1]) if totals else None,
+        "overlay_reads": int(totals[2]) if totals else None,
+        "overlay_reuse_pairs": [list(map(int, m.groups())) for line in lines
+                                if (m := re.fullmatch(r"overlay_pair (\d+) (\d+) (\d+)", line))],
+        "display_request_consumed": "first_display_request_consumed" in lines,
+        "display_sample": None if display is None else {
+            "copy": int(display[1]), "primitives": int(display[2]), "first_rgb": display[3]},
+        "framebuffer_copy_observed": any(line.startswith("first_framebuffer_copy ") for line in lines)
+                                     or (last is not None and int(last[4]) > 0),
+        "overlay_load_samples": [int(match[1]) for line in lines
+                                 if (match := re.match(r"overlay_load n=\d+ index=(\d+) ", line))],
+        "overlay_evictions": [[int(match[1]), int(match[2])] for line in lines
+                              if (match := re.fullmatch(r"overlay_load n=\d+ index=(\d+) .* evicted=(\d+)", line))],
+        "last_sample": None if last is None else {
+            "guest_vblanks": int(last[1]), "guest_pc": "0x" + last[2],
+            "dispatches": int(last[3]), "presentations": int(last[4]),
+        },
+        "stop_reports": [line for line in lines if line.startswith(("guest_stop ", "fatal_error:", "iop_fault "))],
+        "trace_sha256": hashlib.sha256(trace).hexdigest(),
+    }
+
+
+def picture_info(data: bytes):
+    if len(data) < 54 or not data.startswith(b"BM"):
+        raise ValueError("Invalid diagnostic bitmap")
+    size, offset, header, width, height, planes, depth, compression = struct.unpack_from("<I4xIIIIHHI", data, 2)
+    stride = (width * 3 + 3) & ~3
+    if (offset != 54 or header != 40 or planes != 1 or depth != 24 or compression
+            or not 0 < width <= 2048 or not 0 < height <= 2048
+            or size != len(data) or size != offset + height * stride):
+        raise ValueError("Invalid diagnostic bitmap dimensions or encoding")
+    solid = data[offset:offset + 3] * width
+    varied = any(data[pos:pos + width * 3] != solid for pos in range(offset, size, stride))
+    return {"width": width, "height": height, "nonuniform": varied, "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def latest_trace(entries, read):
+    """Pick a finished write. A legacy card has only the unframed log."""
+    choices = []
+    for name in ("runtrace.log", "runtrace.bak"):
+        if name not in entries:
+            continue
+        try:
+            data = read(*entries[name][:2])
+        except (ValueError, struct.error):
+            continue
+        match = re.match(rb"checkpoint_begin ([0-9]{1,10})\n", data)
+        if match and data.endswith(b"\ncheckpoint_end " + match[1] + b"\n"):
+            choices.append((int(match[1]), name, data))
+        elif (name == "runtrace.log" and "runtrace.bak" not in entries and data
+              and not data.startswith(b"checkpoint_") and not b"checkpoint_begin ".startswith(data)):
+            choices.append((0, name, data))
+    if not choices:
+        raise ValueError("No completed run trace on the selected card")
+    return max(choices)
+
+
+def inspect(folder: Path, output: Path | None, summary_only=False):
+    """Follow FAT chains, including logs and snapshots spanning multiple clusters."""
+    with (folder / "sd.raw").open("rb") as card:
+        card.seek(RESERVED * SECTOR)
+        fat = card.read(FAT_SECTORS * SECTOR)
+
+        def read(first, size=None, limit=4 << 20):
+            if size == 0:
+                return b""
+            data = bytearray()
+            seen = set()
+            while first < 0x0ffffff8:
+                if first in seen or len(data) >= limit:
+                    raise ValueError("Invalid or oversized probe recording chain")
+                seen.add(first)
+                card.seek(position(first))
+                data += card.read(CLUSTER)
+                first = struct.unpack_from("<I", fat, first * 4)[0] & 0x0fffffff
+            if size is not None and len(data) < size:
+                raise ValueError("Truncated probe recording")
+            return bytes(data[:size])
+
+        def directory(first):
+            data = read(first)
+            entries = {}
+            name = b""
+            for i in range(0, len(data), 32):
+                row = data[i:i + 32]
+                if row[0] == 0:
+                    break
+                if row[0] in (0xe5, 46):
+                    name = b""
+                    continue
+                if row[11] == 15:
+                    name = row[1:11] + row[14:26] + row[28:32] + name
+                    continue
+                stem, ext = row[:8].rstrip(), row[8:11].rstrip()
+                alias = (stem + (b"." + ext if ext else b"")).decode("ascii", "replace")
+                label = name.decode("utf-16le", "replace").split("\0")[0] if name else alias
+                name = b""
+                cluster, size = struct.unpack_from("<HI", row, 26)
+                cluster |= struct.unpack_from("<H", row, 20)[0] << 16
+                entries[label.lower()] = (cluster, size, bool(row[11] & 16))
+            return entries
+
+        entries = directory(2)
+        for part in ("apps", "ps2wii"):
+            entries = directory(entries[part][0])
+        generation, source, trace = latest_trace(entries, read)
+        observations = trace_summary(trace)
+        observations["trace_source"] = source
+        observations["trace_generation"] = generation
+        picture = None
+        if "first.bmp" in entries:
+            try:
+                data = read(*entries["first.bmp"][:2], limit=(12 << 20) + 54)
+                observations["source_picture"] = picture_info(data)
+                picture = data
+            except ValueError as exc:
+                # An interrupted capture must not obscure the independent trace.
+                observations["picture_error"] = str(exc)
+        if "overlays.idx" in entries:
+            index = read(*entries["overlays.idx"][:2])
+            manifest = json.loads((folder / "staged.json").read_text(encoding="utf-8"))
+            if hashlib.sha256(index).hexdigest() != manifest["OVERLAYS.IDX"]:
+                raise ValueError("Overlay index differs from the staged package")
+            observations["overlay_layout"] = index_layout(index)
+        summary = json.dumps(observations, indent=2)
+        if output:
+            output.mkdir(parents=True, exist_ok=False)
+            (output / "runtrace.log").write_bytes(trace)
+            (output / "staged.json").write_bytes((folder / "staged.json").read_bytes())
+            (output / "observations.json").write_text(summary + "\n", encoding="utf-8")
+            if picture:
+                (output / "first.bmp").write_bytes(picture)
+        print(summary if summary_only else trace.decode("utf-8", "replace"))
+        recordings = {}
+        if "iop-recordings" in entries:
+            recordings["iop-recordings"] = entries["iop-recordings"][0]
+        if "vu-recordings" in entries:
+            for unit, (cluster, _, is_dir) in directory(entries["vu-recordings"][0]).items():
+                if is_dir and unit in ("vu0-recordings", "vu1-recordings"):
+                    recordings[f"vu-recordings/{unit}"] = cluster
+        for name, cluster in recordings.items():
+            for filename, (start, size, nested) in directory(cluster).items():
+                if nested or not filename.endswith(".bin"):
+                    continue
+                data = read(start, size)
+                if name == "iop-recordings":
+                    if not re.fullmatch(r"iop-[0-9a-f]{8}-[0-9a-f]{16}\.bin", filename):
+                        raise ValueError("Unexpected IOP recording name")
+                    if not data.startswith(b"PS2WIOP1") or len(data) != 20 + (2 << 20):
+                        raise ValueError("Invalid IOP snapshot")
+                    version, pc, memory = struct.unpack_from("<III", data, 8)
+                    if version != 1 or memory != 2 << 20 or pc != int(filename[4:12], 16):
+                        raise ValueError("IOP snapshot header does not match its name or size")
+                    print(f"Untranslated IOP instruction at 0x{pc:08X}")
+                elif (not re.fullmatch(r"[0-9a-f]{16}_[0-9a-f]{4}\.bin", filename)
+                      or len(data) != (4096 if "vu0" in name else 16384)):
+                    raise ValueError("Invalid VU recording")
+                print(name, filename, len(data), hashlib.sha256(data).hexdigest())
+                if output:
+                    target = output / name
+                    target.mkdir(parents=True, exist_ok=True)
+                    (target / filename).write_bytes(data)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    init = commands.add_parser("init", help="create a private scratch card with a verified PS2 disc copy")
+    init.add_argument("folder", type=Path)
+    init.add_argument("iso", type=Path)
+    prepare = commands.add_parser("stage", help="reset the scratch card, discarding previous run output")
+    prepare.add_argument("folder", type=Path)
+    prepare.add_argument("build", type=Path)
+    prepare.add_argument("--verify-disc", action="store_true", help="rehash the cached disc extent")
+    test = commands.add_parser("run", help="run a freshly staged Wii DOL with a temporary Dolphin profile")
+    test.add_argument("folder", type=Path)
+    test.add_argument("build", type=Path)
+    test.add_argument("--dolphin", type=Path, required=True)
+    test.add_argument("--seconds", type=int, default=90)
+    show = commands.add_parser("inspect", help="print the trace and optionally export recordings")
+    show.add_argument("folder", type=Path)
+    show.add_argument("--output", type=Path)
+    show.add_argument("--summary", action="store_true", help="summarize the retained trace instead of printing it in full")
+    args = parser.parse_args()
+    repo = Path(__file__).resolve().parents[1]
+    try:
+        if any(p and p.resolve().is_relative_to(repo) for p in (args.folder, getattr(args, "output", None))):
+            raise ValueError("Keep probe directories and recordings outside the source checkout")
+        if args.command == "init":
+            initialize(args.folder, args.iso)
+        else:
+            lock = args.folder / ".probe-in-use"
+            lock.touch(exist_ok=False)
+            try:
+                if args.command == "stage":
+                    stage(args.folder, args.build, args.verify_disc)
+                elif args.command == "run":
+                    run(args.folder, args.build, args.dolphin, args.seconds)
+                else:
+                    inspect(args.folder, args.output, args.summary)
+            finally:
+                lock.unlink()
+    except (OSError, ValueError, KeyError, struct.error) as exc:
+        parser.exit(2, f"wii_probe: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

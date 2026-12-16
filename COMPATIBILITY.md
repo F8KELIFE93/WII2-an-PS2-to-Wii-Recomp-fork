@@ -1,0 +1,50 @@
+# Compatibility evidence
+
+## Shadow of the Colossus, US release (SCUS-97472)
+
+**Experimental native diagnostic only.** Tested on 2026-12-16 from an authorized local ISO. The reference system was Dolphin running the generated Wii DOL, with a private FAT32 image, original disc copy, generated PPC code and isolated settings. No retail hardware test has been performed.
+
+| Stage | Evidence |
+| --- | --- |
+| Disc and executable | Boot ELF identified through SYSTEM.CNF. The staged disc passed SHA-256 readback. The tool checks the DOL and overlay files on restaging. |
+| IOP translation | Linked 11 IRXs. Static scans from 24 earlier captures yielded 6,570 distinct address and instruction pairs, all present in the new 44,373-entry native table. This check cannot cover future paths. |
+| Resident EE execution | The runner initialized and dispatched to static PPC code at guest PC 0x00100010. |
+| Loaded native code | The overlay loader checked file size and CRC, loaded executable PPC code and recorded a return from unit 2, entry 171, at Wii address 0x92320704. |
+| Controls | No verified gameplay mapping for Wii Remote, IR, MotionPlus, Nunchuk, Classic Controller, GameCube, Zapper or Balance Board. |
+| Stability, saves and audio | No representative gameplay, sustained stability, saving or audio verification. |
+| Performance and graphics | Verified a 640×448 framebuffer copy. No confirmed game picture or gameplay baseline. Guest timing counters do not measure rendered FPS. |
+
+### Reproduction history
+
+Follow the [diagnostic build](PROJECT_HANDOFF.md) and [private probe instructions](README.md#testing-a-generated-wii-diagnostic). SHA-256 values identify tested builds, which remain private.
+
+1. A capture at IOP PC 0x00025730 exposed a missed callback. The linker now considers relocated executable addresses and module entries at offset zero. The revised build completed all six observed module requests and no longer recorded that miss in the test window.
+2. An 80-second run with DOL `1187e458d5eb9e0dba831e2f4a529a135d87b21b4a7f8b1d2c8b82351ce18bbd` held at 163 dispatches. A subsequent trace located the main wait at 0x00107028, returning to 0x0010CB24. The file service notified the EE without writing the reply into EE RAM.
+3. The corrected 9,202,880-byte DOL `9f32fddbc39b5eccfb55b58bf14aefcde277817e18360f3e66f46506ef9bd04f` ran for 80 seconds. The stat reply carried ID 13, reads of 26 and 415,908 bytes succeeded, and a loaded overlay returned. The last observed dispatch count was 1,215 at guest PC 0x0010B598 with zero frames presented.
+4. Direct reads removed two file-sized temporary allocations. The 9,202,624-byte DOL `1d44446ce3e8af44db2487b6326e333d5b7a441c61f1d37a16d65f0de0e88ba6` ran for 100 seconds. It read 1,650,876 and 2,141,864 bytes, reached 2,442 dispatches and recorded repeated nested reloads of two roughly 16 MB blocks. Last observed guest PC 0x01254E94, timing counter 18, zero presentations.
+5. A 2 MiB plan split 153 units into 46 blocks. All entry offsets and memory extents fit inside eight banks of 2,228,224 bytes each. In 110 seconds DOL `62d9e44ff0706057e75825c430018c47480971dba1778367b6079e23772b69f0` reached 3,725 dispatches at 0x012563AC. Reuse was observed, but the load counter reached at least 2,048. The first observed working set included seven distinct blocks.
+6. A layout guided by that run separated the seven blocks. DOL `316b413bb9c7a93847eacc9a5a1e05005b9d83cd39a0f1f5b889240eaf8e5a32` reached 6,614 dispatches at 0x01189B08 and 67 guest vertical blanks in the next 110-second window. The trace recorded multiple evictions of block 23 by block 27 and zero presentations. Counts show different startup paths reached within the probes. They are insufficient for a frame-rate or stability claim.
+7. The same DOL with two placement profiles and index SHA-256 `422f1d579a06f4759ac138e6198b40ea9d1c0e2bca38a6991cd36b186b4505d0` reached 6,571 dispatches and 66 guest vertical blanks in 110 seconds. The last sampled load number was 32. No presentation was recorded.
+8. The display-enabled DOL `dce67f9867c5403acde1cd28b260ae83ce2acc7bbfd502b7d37dbc752e623e7b` with two profiles ran for 180 seconds. The first 640×448 copy occurred at guest vertical blank 4. The last sample showed 64 copies, 67 vertical blanks and 6,648 dispatches at 0x011FC65C. No nonuniform image was captured. The trace recorded at least 1,114 loads, including repeated replacements of block 24 by 36.
+9. A 310-second run of the same DOL used four profiles and index `95cc1d5a739f8a2174f544e5c4bd591ed60fd243df7a8cdb2bdf77dbb36d70f3`. Despite resolving all 37 sampled conflicts, the trace showed repeated displacement of block 37 by 22 through load 1,024. The final sample recorded 6,641 dispatches at 0x011EF988, 67 vertical blanks and 64 framebuffer copies. This motivated measuring reuse across hits as well as disk reads.
+10. DOL `7ddd738d6278fb15ae09d4f540e9abd973eaba42cd30c5d7304d6afedc1adcaf` added reuse counters. In 230 seconds, index `d2d274351196ee8e80a60a42fd7e446a9d8d18358906436dbc4ca600db15783c` produced 147,418 block switches, 1,465 reads, 6,606 dispatches, 67 vertical blanks and 64 copies. The loader reported restoring an evicted caller. Repeated conflicts between blocks 23 and 26 dominated the reads. A four-worker relink reproduced the index and all payload bytes.
+11. With that additional profile, the same DOL ran for 230 seconds with index `e15fa2838b38b480429ec053cfffdc55b760a8342f55a5d56727bfabe7658b0a`. It recorded 204,672 block switches, 978 reads, 7,601 dispatches, 75 vertical blanks and 72 copies. Last observed guest PC 0x011FC65C. No nonuniform image or stop was captured. Host load varied, so these are trace counts only.
+12. A 260-second run with index `7062c8ed112ab52befb5059ff04af98757af96130b6a9dd3b3f8497a0aba14b0` ended after the sixth module response with no retained block or frame samples under high host load. This trace provides no evidence for the new placement.
+13. A 270-second repeat of that eight-bank package reached 11,211 dispatches, 95 vertical blanks and 92 framebuffer copies. It recorded 2,004 reads for 260,077 block switches. No nonuniform image was captured.
+14. The same DOL with ten variable-size banks and index `f508037e5db2b41a6bdaff18bf9c72aa63e7dc29d9c546270300c777be67a43d` reached 12,665 dispatches at 0x011FC65C in 270 seconds, with 104 vertical blanks, 101 copies, 293,899 switches and 1,586 reads. Neither trace contains a stop report. These samples do not establish gameplay or a graphics improvement.
+
+### Rebuilding from the disc
+
+The Windows `build-diagnostic` command ran extraction, module linking, translation, compilation and packaging from the authorized ISO into a new directory. All 168 generated EE sources and headers, 89 generated IOP sources and headers and 167 EE object files matched earlier copies byte for byte. The first independently rebuilt DOL differed in five bytes in the runner's clock string. The EE compiler emitted 124 vector argument warnings and 167 vector return warnings with devkitPPC GCC 16.2.0. The runtime build emitted nine more warnings of the same ABI class. Full vector behavior across translation units remains unverified.
+
+The 9,209,664-byte DOL `a5c4ab6eb642bca1d6c45d21803203b29faf2e58084608a8ced733e269015069` with index `acb08b9587bdd0b79abdd2b9b3b8754893390c9da931d6a0e0f9cd73eb29adff` ran for 145 seconds without placement profiles. A loaded unit returned at Wii address 0x931C303C. The last retained sample showed 3,725 dispatches at 0x012563AC, 27 guest vertical blanks and 24 framebuffer copies. It recorded 3,545 reads and no nonuniform image.
+
+In a separate incremental build, removing the build clock from Wii diagnostics and then forcing recompilation of the affected runtime object at a different time produced DOL hash `9c63bf8730d536bb092d2197293d91b4cd71bf2d5d99648b6cca21bd7d26f4aa` both times. This checks that source of nondeterminism only.
+
+### Smaller code blocks
+
+The single-unit plan generated byte-identical resident wrappers and entry tables. Its 153 separately linked blocks fit 32 banks with static placement. A 200-second run of DOL `7ddd738d6278fb15ae09d4f540e9abd973eaba42cd30c5d7304d6afedc1adcaf` and index `0ba18bffa0e02d5096e4175998b47de1079000c7f4d6799db381038caef913e4` reached 6,997 dispatches, 70 vertical blanks and 67 copies. It recorded 11,607,980 block switches and 11,510 reads. The trace showed at least 81 different blocks. The reuse matrix covered only the first 64. Blocks 77, 78 and 79 were especially active. No nonuniform game image was captured.
+
+A subsequent 190-second diagnostic left an empty trace at shutdown. No result can be inferred. The runner now alternates trace files and marks completed writes. Host tests cover interrupted writes.
+
+The first reuse profile informed a 44-bank layout. DOL `7363de3f9dbfbe199f887fab80337d5a95c13dce7c64f6a78f19f302aabb5aed` with index `e06ef44ef029368624e4b974a23ceea9c91bfb6cfac923d6027904a69a93000e` ran for 300 seconds. It reached 2,623,981 dispatches at 0x001AD2C0, 125 guest vertical blanks and 122 framebuffer copies. The retained sample at copy 112 reported 114 primitives and first pixel RGB 808080. There were 21,801,776 switches and 2,421 reads. A high dispatch count can include polling loops. No nonuniform image was captured.
