@@ -17,6 +17,8 @@ Build a reusable native PowerPC converter with optional title adapters. Only tra
 
 ## Resume here
 
-The 44-bank diagnostic reached 2,623,981 dispatches and 122 framebuffer copies at 125 guest vertical blanks in 300 seconds. It counted primitives, but no nonuniform game picture was captured. Investigate repeated polling and the display source. Verify each new block split with its own observations. The next milestone is a recognizable game picture, followed by an interactive loop and control verification.
+The public preview at `fd678a4` passed all 25 Python tests, the C++ profile test and catalog validation from a clean checkout. The Wii runtime built there using private translated objects and a grouping plan. Its 300-second run reached 135 guest vertical blanks and 132 framebuffer copies. No recognizable game picture was captured. The runner passed the 16-mask cross-object vector check. Keep checking other vector operations and compiler versions.
+
+Inspect polling after guest vertical blank 109. Record the module-relative PC, current wait reason and next scheduled event. Compare GS drawing targets with active display buffers. The high dispatch count alone does not establish progress through the game. Keep profiles separate for each block split. The next milestone is a recognizable game picture, followed by an interactive loop and control verification.
 
 The Windows `build-diagnostic` run from a fresh output folder completed all eight original stages. Its DOL ran on the Wii target and returned from a loaded PPC overlay. All generated EE objects matched the earlier build. Removing the timestamp from the Wii runner gave matching hashes after forcing the affected object to recompile. Keep the GCC vector calling convention warning on the verification list.

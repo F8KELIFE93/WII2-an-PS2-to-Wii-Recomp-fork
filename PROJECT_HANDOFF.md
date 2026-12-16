@@ -48,4 +48,21 @@ For private VU captures, build tools/vurecomp with CMake. Run the resulting vure
 
 New diagnostic builds also report completed block reads and references that switch blocks. A return to the caller counts as a reference. For the first 128 distinct blocks, each reuse adds one to the weight of each distinct intervening block. Earlier builds tracked 64. New builds flag truncation in the trace if more blocks are seen. These weights reveal potential conflicts even on hits. The planner combines them with sampled evictions, then tries cheaper placements. Reported weights do not predict the exact number of loads. These counters are sampled while the game thread runs.
 
+## Reproducing profile-guided grouping
+
+Start with a single-unit plan from `plan-overlays --units-per-chunk 1`. Link, stage and run that plan using the commands above. Save the matching observations as `$work/single/observations.json`. Use the same sources and object files to make a fresh grouped plan.
+
+~~~powershell
+python ps2wii.py plan-overlays "$work/ee/generated" "$work/ee-objects" --slot-bytes 2097152 --group-profile "$work/single/observations.json" --min-reuses 10000 --output "$work/grouped"
+if ($LASTEXITCODE) { throw "Grouping failed" }
+$env:PS2WII_OVERLAY_PLAN = "$work/grouped"
+$env:PS2WII_OVERLAY_PROFILES = "$work/grouped/placement-hint.json"
+$env:PS2WII_BUILD_ROOT = "$work/grouped-build"
+& "$env:DEVKITPRO/msys2/usr/bin/make.exe" -j3 -f wii-runner/Makefile STRICT_AOT=1 CODE_OVERLAYS=1 BOOT_DIAGNOSTICS=1
+~~~
+
+The placement hint projects single-unit measurements onto the new groups. Gather a new trace to measure actual behavior. `inspect` selects the latest complete checkpoint across the two alternating trace files. Keep all profiles and game-derived outputs outside Git.
+
+## Synthetic verification
+
 Run synthetic checks with `python -m unittest discover -s tests -v`. Compile `tests/overlay_profile.cpp` with a C++20 host compiler and `-I wii-runner/include` to a private scratch directory. Its six references should yield four reads and pair counts of 1, 2 and 2. No disc is needed.

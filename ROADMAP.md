@@ -8,7 +8,7 @@ A source translation or link does not pass a milestone that requires a running n
 - [x] Include project license, contribution rules, third-party notices, and ignore rules.
 - [x] User created the public GitHub remote.
 - [x] Open the software project to experimental contributions before playable conversion.
-- [ ] Verify the software-only preview from a clean public clone.
+- [x] Verify a clean public clone, run synthetic checks and rebuild the Wii diagnostic runtime using private generated inputs.
 - [ ] Document a complete reproducible contributor build from a fresh checkout.
 
 ## 1. Disc and executable intake — Partial
