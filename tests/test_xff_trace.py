@@ -1,7 +1,7 @@
 import struct
 import unittest
 
-from tools.xff_trace import correlate, read_xff
+from tools.xff_trace import correlate, read_xff, select_sample
 
 
 def fixture():
@@ -51,6 +51,21 @@ class TraceTests(unittest.TestCase):
                   {0x210: "pause", 0x218: "pause"})
         matches = list(correlate(module, self.threads, 2, "pause"))
         self.assertEqual([m["candidate_base"] for m in matches], ["0x4000", "0x3ff8"])
+
+    def test_snapshot_reports_independent_runtime_evidence(self):
+        threads = [dict(t, entry_base="0x4000", ra_base="0x0",
+                        registers=["0x0"] * 31 + [t.get("ra", "0x0")]) for t in self.threads]
+        observations = {"activity_samples": [{"guest_vblanks": 32, "threads": []}],
+                        "ee_snapshots": {"ee000016.bin": {"threads": threads}}}
+        self.assertEqual(select_sample(observations, None)["guest_vblanks"], 32)
+        with self.assertRaises(ValueError):
+            select_sample(observations, 48)
+        for observed, expected in (("0x0", None), ("0x5000", False), ("0x4000", True)):
+            threads[0]["ra_base"] = observed
+            sample = select_sample(observations, 16)
+            result, = correlate(read_xff(fixture()), sample["threads"], 2, "pause")
+            self.assertTrue(result["entry_base_matches"])
+            self.assertIs(result["ra_base_matches"], expected)
 
     def test_no_inference_from_bad_samples(self):
         module = read_xff(fixture())

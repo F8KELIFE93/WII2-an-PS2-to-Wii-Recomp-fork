@@ -86,6 +86,12 @@ Recent thread samples include entry and return addresses, pending wakes and the 
 
 Every 16 guest vertical blanks, `semaphores` lists valid semaphore IDs with activity or queued waiters, including the last callers of WaitSema and SignalSema. The per-ID counters cover the interval and can span ID reuse. The thread list also includes workers which never became runnable. Every 32 vertical blanks, `services` includes private IOP thread and SIF reports. A rolling trace may contain only part of a report.
 
+### Private EE snapshots
+
+To compare work queues before and after a transition, append `--ee-frames 176 192 208 272` to the `wii_probe stage` command. Choose up to four distinct positive guest vertical blanks divisible by 16 and below one million. Run the generated Wii executable, close Dolphin and use `inspect --summary --output` as usual. Snapshots are disabled by default. Allow 33 MiB each, plus free space for the other recordings. Writing to the test card can alter host timing. Avoid using these runs as performance benchmarks.
+
+The export contains a private `eeNNNNNN.bin` per completed request. Check `ee_snapshots`, `missing_snapshots` and `snapshot_errors` in `observations.json`. Each complete file begins with `EES1`, followed by the frame, thread count and memory length as big-endian 32-bit words. Each thread has 40 big-endian words giving ID, entry, PC, status, wait type, wait object, entry module base, return module base and the low 32 bits of the 32 general registers. The 32 MiB EE memory section begins at `ram_offset` and uses guest byte order. Verify the recorded SHA-256 before reading it. These files may contain game code, assets and saves. Keep them outside Git. They are insufficient to restore execution.
+
 For a private, symbol-bearing XFF2 module from the same build, use the optional offline helper. Supply the target thread and the exact name of a suspected direct call from your local analysis. Omit `--vblank` to use the last retained sample.
 
 ```text
@@ -94,11 +100,15 @@ python -m tools.xff_trace <observations.json> <module.xff> --thread <id> --calle
 
 The helper matches a named JAL relocation eight bytes before the return address and requires a different thread entry to land on a named function at the same candidate base. It shows every match. The preceding 128 bytes of static calls may include unrelated code. Check the observed module base and actual control flow before changing behavior. Indirect calls, stripped symbols and an incomplete thread list can leave no match. Keep all output private.
 
+When the requested vertical blank has a snapshot, the helper uses the saved registers even if detailed thread activity has expired from the trace. The fields `entry_base_matches` and `ra_base_matches` compare the hypothesis with the dispatcher’s observed module bases. A zero base means resident code or an unresolved address and produces a null result. Neither confirms the match.
+
 REA remains optional. Its [Windows Ghidra integration](https://github.com/morluto/rea/blob/main/docs/providers/windows-ghidra-p0.md) excludes ELF and DOL imports. Its [DOL analysis](https://github.com/morluto/rea/blob/main/docs/ghidra-dol.md) on supported hosts covers the resident MEM1 image and excludes the separate MEM2 code banks. Recheck the [proposed R5900 profile](https://github.com/morluto/rea/pull/5240) before trying it on an EE executable. The converter does not depend on REA.
 
 The loader resolves each unit's module-local block number to a validated table slot during initialization. Its lookup cache stores immutable unit metadata. It always checks bank residency before calling native code. When choosing unequal banks, the planner also tries ordering conflicts by the estimated cost of reloading both blocks per byte of reserved memory. This alternative must reduce the conflict count without increasing the size-weighted penalty. Both scores are estimates. Compare real reads at matched guest checkpoints before claiming a performance change.
 
 ## Synthetic verification
+
+`python -m tools.check --cxx clang++` runs all public checks and prints a short summary. Use `g++` to match the [GitHub Actions workflow](.github/workflows/synthetic.yml). Set the temporary directory outside the checkout. The hosted job has no game inputs and cannot verify a native title run.
 
 Run synthetic checks with `python -m unittest discover -s tests -v`. Compile `tests/overlay_profile.cpp` with a C++20 host compiler and `-I wii-runner/include` to a private scratch directory. Its six references should yield four reads and pair counts of 1, 2 and 2. No disc is needed.
 

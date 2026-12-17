@@ -17,6 +17,8 @@ Build a reusable native PowerPC converter with optional title adapters. Only tra
 
 ## Resume here
 
+[Synthetic checks](https://github.com/Haisom/PS2-to-Wii-Recomp/actions/workflows/synthetic.yml) run automatically on pushes to main and on pull requests. Use `python -m tools.check --cxx clang++` for one local summary. Keep all title diagnostics private.
+
 The public preview at `fd678a4` passed all 25 Python tests, the C++ profile test and catalog validation from a clean checkout. The Wii runtime built there using private translated objects and a grouping plan. Its 300-second run reached 135 guest vertical blanks and 132 framebuffer copies. No recognizable game picture was captured. The runner passed the 16-mask cross-object vector check. Keep checking other vector operations and compiler versions.
 
 Run 23 reached 246 guest vertical blanks and 243 framebuffer copies in 540 seconds. The burst after vertical blank 109 subsided around 180. Thread 11 blocked on semaphore 13 and thread 6 signaled it repeatedly. Keep semaphore handling intact. Run 24 cached the validated unit metadata and reached 287 vertical blanks and 284 copies in 540 seconds with the same placement. Both runs showed one untextured sprite in each retained graphics sample, matching draw and display pages, and no nonuniform picture.
@@ -33,6 +35,6 @@ Run 33 confirmed that the Wii diagnostic loaded the US IR profile and saw a Remo
 
 Run 34 reached 294 guest vertical blanks and 289 framebuffer copies. The screen remained gray. Semaphore 13 had 908,336 waits and signals each with no blocks in the last complete interval. The SIF samples showed no queued requests. Thread 11 last slept at vertical blank 196 after a wake from thread 9. The private XFF2 correlation tool found one candidate near resource loading, corroborated by thread 12's entry. See the [handoff](PROJECT_HANDOFF.md) for limits and reproduction.
 
-Next, record the actual module base for the sleep return address and capture thread 9's work requests and thread 11's completion state around vertical blanks 176–208. Check whether more work was queued after the last wake. Do not force wakeups or bypass waits.
+Runs 35 and 36 added optional private EE memory snapshots. Run 36 confirmed the inferred module location. The active work item at guest vertical blanks 176 and 192 was gone by 208. All five queues were empty at 208 and 272. The stage script waited on three graphics completions while the callback's counter remained zero. Verify little-endian DMA and VIF decoding by following the packet through to the callback and the next stage request. Do not force wakeups or bypass waits.
 
 The Windows `build-diagnostic` run from a fresh output folder completed all eight original stages. Its DOL ran on the Wii target and returned from a loaded PPC overlay. All generated EE objects matched the earlier build. Removing the timestamp from the Wii runner gave matching hashes after forcing the affected object to recompile. Keep the GCC vector calling convention warning on the verification list.

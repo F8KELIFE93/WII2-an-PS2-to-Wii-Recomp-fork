@@ -117,3 +117,9 @@ Run 34 used the default controls, DOL `b673f88eb5c73fd83449821725ce00f9039fcacdc
 In the 16 vertical blanks ending at 288, semaphore 13 recorded 908,336 waits, 908,336 signals and zero blocks. The last waiter and signaler were both thread 6. Threads 2, 3 and 4 waited on separate semaphores. SIF samples at 256 and 288 showed no queued requests. The last recorded wake of thread 11 came from thread 9 at vertical blank 196. Thread 11 slept again 77 guest cycles later. Disc reads and code loads reached 197 and 232 respectively by 208 and then remained constant through 288.
 
 Offline correlation of that sleep return address against the manager module yielded one possible load base with a matching second thread entry. Resource-loading calls precede the sleep site in the file. Execution order, pending work and the cause of the uniform picture remain unverified.
+
+### Resource worker and graphics completion
+
+Runs 35 and 36 used DOL `c8d2274a97a39cec0dc3e1606b0b52a0bfa0c921fec2dca9e3be4b69e0f6a02e` and index `353c9608c1bdddd32f58ce80275aa430b4d59957b6882fc9858020e60d09bc30`. Run 35 ended at guest vertical blank 167 after 450 seconds, before any requested snapshot. Run 36 reached 742 vertical blanks and 737 framebuffer copies in 1,060 seconds. Both passed the vector check. Neither captured a nonuniform picture.
+
+The private memory samples at 176 and 192 showed work in progress. At 208 and 272 there was no active request and all five queues were empty. The previous request had a completion marker. Both the entry and the sleep return address of thread 11 resolved to the inferred module base at 272. A separate stage script was waiting for three graphics completions. The registered callback's counter was zero at all four samples. The Wii runtime read DMA headers and VIF commands in host byte order, which misread a transfer referencing a graphics completion packet. Verify the correction in a separate native build.

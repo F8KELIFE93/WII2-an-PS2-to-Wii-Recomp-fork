@@ -102,9 +102,31 @@ def correlate(module, threads, thread_id, callee):
                    if i != thread_id and a != entry and a - base in functions}
         if anchors:
             nearby = [label for pos, label in sorted(calls.items()) if site - 128 <= pos < site]
-            yield {"candidate_base": hex(base), "thread": thread_id, "entry_offset": hex(entry - base),
-                   "call_offset": hex(site), "callee": name, "other_entries": anchors,
-                   "preceding_static_calls": nearby}
+            match = {"candidate_base": hex(base), "thread": thread_id, "entry_offset": hex(entry - base),
+                     "call_offset": hex(site), "callee": name, "other_entries": anchors,
+                     "preceding_static_calls": nearby}
+            if "ra_base" in targets[0]:
+                # Zero means resident code or an unresolved location, never proof of a match.
+                for key in ("entry_base", "ra_base"):
+                    observed = int(targets[0][key], 16)
+                    match[key + "_matches"] = observed == base if observed else None
+            yield match
+
+
+def select_sample(observations, frame):
+    samples = observations["activity_samples"]
+    if frame is None:
+        if not samples:
+            raise ValueError("No retained activity sample")
+        frame = samples[-1]["guest_vblanks"]
+    snapshot = observations.get("ee_snapshots", {}).get(f"ee{frame:06d}.bin")
+    if snapshot:
+        threads = [dict(t, ra=t["registers"][31]) for t in snapshot["threads"]]
+        return {"guest_vblanks": frame, "threads": threads}
+    for sample in samples:
+        if sample["guest_vblanks"] == frame:
+            return sample
+    raise ValueError("Requested activity sample missing")
 
 
 def main():
@@ -116,12 +138,7 @@ def main():
     parser.add_argument("--vblank", type=int, help="default to the last retained sample")
     args = parser.parse_args()
     try:
-        samples = json.loads(args.observations.read_text(encoding="utf-8"))["activity_samples"]
-        if args.vblank is not None:
-            samples = [s for s in samples if s["guest_vblanks"] == args.vblank]
-        if not samples:
-            raise ValueError("Requested activity sample missing")
-        sample = samples[-1]
+        sample = select_sample(json.loads(args.observations.read_text(encoding="utf-8")), args.vblank)
         matches = list(correlate(read_xff(args.module.read_bytes()), sample["threads"],
                                  args.thread, args.callee))
         if not matches:

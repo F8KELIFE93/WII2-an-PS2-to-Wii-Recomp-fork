@@ -580,6 +580,36 @@ extern "C" void ps2wii_trace_stage(const char *stage) {
 }
 
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
+// The host can request up to four private EE snapshots. Both the control file
+// and the snapshot metadata use the Wii's native big-endian word order.
+extern "C" std::FILE *ps2wii_open_snapshot(std::uint32_t frame) {
+    static std::uint32_t frames[4]{};
+    static bool checked = false;
+    if (g_root.empty() || !frame || frame > 999999) return nullptr;
+    if (!checked) {
+        checked = true;
+        if (auto *file = std::fopen((g_root + "eeframes.bin").c_str(), "rb")) {
+            const bool valid = std::fread(frames, 1, sizeof frames, file) == sizeof frames &&
+                               std::fgetc(file) == EOF && !std::ferror(file);
+            std::fclose(file);
+            if (!valid) {
+                std::memset(frames, 0, sizeof frames);
+                queue_trace_stage("ee_snapshot_invalid_config");
+            }
+        }
+    }
+    for (auto &requested : frames) {
+        if (frame != requested) continue;
+        requested = 0;
+        char name[16];
+        std::snprintf(name, sizeof name, "ee%06u.bin", frame);
+        auto *out = std::fopen((g_root + name).c_str(), "wb");
+        if (!out) queue_trace_stage("ee_snapshot_open_failed");
+        return out;
+    }
+    return nullptr;
+}
+
 extern "C" void ps2wii_trace_sync(const char *stage) {
     trace_stage(stage);
     flush_trace_file();

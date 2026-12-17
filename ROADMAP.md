@@ -9,6 +9,7 @@ A source translation or link does not pass a milestone that requires a running n
 - [x] User created the public GitHub remote.
 - [x] Open the software project to experimental contributions before playable conversion.
 - [x] Verify a clean public clone, run synthetic checks and rebuild the Wii diagnostic runtime using private generated inputs.
+- [x] Automate public Python, C++20 and converter catalog checks for main-branch pushes and pull requests. [First hosted run](https://github.com/Haisom/PS2-to-Wii-Recomp/actions/runs/50173362683) passed.
 - [ ] Document a complete reproducible contributor build from a fresh checkout.
 
 ## 1. Disc and executable intake — Partial
@@ -47,7 +48,8 @@ A source translation or link does not pass a milestone that requires a running n
 - [x] Count code reloads, disc reads and scheduled threads at fixed guest vertical blank intervals. Reject comparisons when dispatch totals or disc activity differ.
 - [x] Trace main thread sleep and wake requests and measure system call activity during uniform frames.
 - [x] Separate semaphore traffic from blocking and correlate a sleeping worker with a candidate XFF2 call site using a second thread entry.
-- [ ] Verify the inferred module location at runtime and trace the worker's outstanding requests around the last resource reads.
+- [x] Verify the inferred module location at runtime and trace the worker's outstanding requests around the last resource reads.
+- [ ] Verify native graphics completion delivery and resumption of stage loading.
 - [ ] Identify the work that prevents a recognizable picture after disc reads stop.
 - [ ] Identify the first nonuniform picture or the next unsupported execution path after the burst of thread switches.
 - [ ] Confirm a recognizable game picture, then verify a representative gameplay loop.

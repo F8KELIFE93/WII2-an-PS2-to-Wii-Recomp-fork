@@ -152,7 +152,32 @@ def overlay_files(build):
     return package / "overlays.idx", files
 
 
-def stage(folder: Path, build: Path, verify_disc=False, input_profile: Path | None = None):
+def snapshot_request(frames):
+    if (not 1 <= len(frames) <= 4 or len(set(frames)) != len(frames)
+            or any(not 0 < n <= 999999 or n % 16 for n in frames)):
+        raise ValueError("Choose up to four different positive multiples of 16 below 1000000")
+    return struct.pack(">4I", *sorted(frames), *([0] * (4 - len(frames))))
+
+
+def snapshot_info(data, frame):
+    if len(data) < 16:
+        raise ValueError("Truncated EE snapshot header")
+    magic, at, count, size = struct.unpack_from(">4s3I", data)
+    if (magic != b"EES1" or at != frame or not 0 < count <= 4096 or size != 32 << 20
+            or len(data) != 16 + count * 160 + size):
+        raise ValueError("Invalid or incomplete EE snapshot")
+    threads = []
+    for i in range(count):
+        words = struct.unpack_from(">40I", data, 16 + 160 * i)
+        threads.append({"id": words[0], "entry": hex(words[1]), "pc": hex(words[2]),
+                        "status": words[3], "wait": words[4], "object": words[5],
+                        "entry_base": hex(words[6]), "ra_base": hex(words[7]),
+                        "registers": [hex(n) for n in words[8:]]})
+    return {"sha256": hashlib.sha256(data).hexdigest(), "ram_offset": 16 + count * 160,
+            "threads": threads}
+
+
+def stage(folder: Path, build: Path, verify_disc=False, input_profile: Path | None = None, ee_frames=()):
     """Reset a disposable card's filesystem, preserving only the verified disc extent."""
     info = json.loads((folder / "disc.json").read_text(encoding="utf-8"))
     size = info["size"]
@@ -168,6 +193,10 @@ def stage(folder: Path, build: Path, verify_disc=False, input_profile: Path | No
     index, overlays = overlay_files(build)
     files = {"GAME.ELF": folder / "game.elf", "BOOT.TXT": folder / "boot.txt",
              "BOOT.DOL": dol, "OVERLAYS.IDX": index, **overlays}
+    if ee_frames:
+        if b"eeframes.bin" not in dol.read_bytes():
+            raise ValueError("Rebuild the diagnostic with EE snapshot support")
+        files["EEFRAMES.BIN"] = snapshot_request(ee_frames)
     for name, field in (("GAME.ELF", "elf_sha256"), ("BOOT.TXT", "boot_sha256")):
         if hashlib.sha256(files[name].read_bytes()).hexdigest() != info[field]:
             raise ValueError(f"{name} changed since initialization")
@@ -212,6 +241,8 @@ def stage(folder: Path, build: Path, verify_disc=False, input_profile: Path | No
             stem, ext = name.split(".")
             app += short_entry(f"{stem:8}{ext:3}", first, length)
     bank_dir = allocate(96 + len(banks))
+    if ee_frames and (LIMIT - cursor) * CLUSTER < (len(ee_frames) * 33 + 8) << 20:
+        raise ValueError("Insufficient scratch space for requested EE snapshots")
     banks = short_entry(".          ", bank_dir) + short_entry("..         ", 4) + banks
     app += short_entry("OVERLAYS   ", bank_dir)
     dirs = {2: short_entry("APPS       ", 3),
@@ -549,6 +580,8 @@ def compare_loads(before: Path, after: Path):
         hashes.insert(4, observations.get("overlay_layout"))
         if "CONTROLS.BIN" in staged:
             hashes.insert(4, staged["CONTROLS.BIN"])
+        if "EEFRAMES.BIN" in staged:
+            hashes.insert(4, staged["EEFRAMES.BIN"])
         if any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h) for h in hashes):
             raise ValueError(f"Missing or invalid build identity in {folder}")
         by_frame = {}
@@ -663,9 +696,29 @@ def inspect(folder: Path, output: Path | None, summary_only=False):
                     raise ValueError("Controller profile differs from the staged package")
                 if not (observations["input_profile"] or {}).get("loaded"):
                     observations["input_error"] = "Wii runner did not confirm loading the staged profile"
-        summary = json.dumps(observations, indent=2)
         if output:
             output.mkdir(parents=True, exist_ok=False)
+        if "eeframes.bin" in entries:
+            request = read(*entries["eeframes.bin"][:2])
+            staged = json.loads((folder / "staged.json").read_text(encoding="utf-8"))
+            if hashlib.sha256(request).hexdigest() != staged.get("EEFRAMES.BIN"):
+                raise ValueError("EE snapshot request differs from staged settings")
+            for frame in filter(None, struct.unpack(">4I", request)):
+                name = f"ee{frame:06d}.bin"
+                if name not in entries:
+                    observations.setdefault("missing_snapshots", []).append(frame)
+                    continue
+                try:
+                    data = read(*entries[name][:2], limit=33 << 20)
+                    info = snapshot_info(data, frame)
+                except ValueError as exc:
+                    observations.setdefault("snapshot_errors", {})[name] = str(exc)
+                    continue
+                observations.setdefault("ee_snapshots", {})[name] = info
+                if output:
+                    (output / name).write_bytes(data)
+        summary = json.dumps(observations, indent=2)
+        if output:
             (output / "runtrace.log").write_bytes(trace)
             (output / "staged.json").write_bytes((folder / "staged.json").read_bytes())
             (output / "observations.json").write_text(summary + "\n", encoding="utf-8")
@@ -714,6 +767,8 @@ def main():
     prepare.add_argument("build", type=Path)
     prepare.add_argument("--verify-disc", action="store_true", help="rehash the cached disc extent")
     prepare.add_argument("--input-profile", type=Path, help="title-specific controller JSON for this test")
+    prepare.add_argument("--ee-frames", type=int, nargs="+", default=(),
+                         help="private EE memory snapshots at up to four guest vertical blanks divisible by 16")
     test = commands.add_parser("run", help="run a freshly staged Wii DOL with a temporary Dolphin profile")
     test.add_argument("folder", type=Path)
     test.add_argument("build", type=Path)
@@ -741,7 +796,7 @@ def main():
             lock.touch(exist_ok=False)
             try:
                 if args.command == "stage":
-                    stage(args.folder, args.build, args.verify_disc, args.input_profile)
+                    stage(args.folder, args.build, args.verify_disc, args.input_profile, args.ee_frames)
                 elif args.command == "run":
                     run(args.folder, args.build, args.dolphin, args.seconds)
                 else:

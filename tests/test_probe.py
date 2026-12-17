@@ -12,6 +12,29 @@ from tools import wii_probe as probe
 
 
 class ProbeTests(unittest.TestCase):
+    def test_snapshot_request_is_bounded_and_big_endian(self):
+        self.assertEqual(probe.snapshot_request([48, 16]), struct.pack(">4I", 16, 48, 0, 0))
+        for frames in ([], [0], [-16], [1], [1000000], [32, 32], [16, 32, 48, 64, 80]):
+            with self.subTest(frames=frames), self.assertRaises(ValueError):
+                probe.snapshot_request(frames)
+
+    def test_private_ee_snapshot_metadata_and_exact_length(self):
+        data = bytearray(176 + (32 << 20))
+        struct.pack_into(">4s3I", data, 0, b"EES1", 16, 1, 32 << 20)
+        struct.pack_into(">8I", data, 16, 3, 0x1020, 0x300, 4, 1, 0, 0x1000, 0x2000)
+        struct.pack_into(">I", data, 172, 0x2020)
+        info = probe.snapshot_info(data, 16)
+        thread = info["threads"][0]
+        self.assertEqual(info["ram_offset"], 176)
+        self.assertEqual(thread["registers"][31], "0x2020")
+        self.assertEqual(thread["entry_base"], "0x1000")
+        self.assertEqual(thread["ra_base"], "0x2000")
+        with self.assertRaises(ValueError):
+            probe.snapshot_info(data, 32)
+        for n in (0, 175, len(data) - 1):
+            with self.assertRaises(ValueError):
+                probe.snapshot_info(memoryview(data)[:n], 16)
+
     def test_compare_loads_only_matches_identical_inputs_and_guest_progress(self):
         def export(path, index, frame, disc="c", short=0, dispatch=17):
             path.mkdir(exist_ok=True)
@@ -32,6 +55,9 @@ class ProbeTests(unittest.TestCase):
             self.assertEqual((point["guest_vblanks"], point["after_bytes"]), (32, 64))
             staged = json.loads((b / "staged.json").read_text())
             (b / "staged.json").write_text(json.dumps({**staged, "CONTROLS.BIN": "f" * 64}))
+            with self.assertRaisesRegex(ValueError, "matching disc"):
+                probe.compare_loads(a, b)
+            (b / "staged.json").write_text(json.dumps({**staged, "EEFRAMES.BIN": "e" * 64}))
             with self.assertRaisesRegex(ValueError, "matching disc"):
                 probe.compare_loads(a, b)
             export(b, "b", 32, dispatch=18)

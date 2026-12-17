@@ -26,6 +26,7 @@
 #if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
 #include "iop/iop.hpp"
 extern "C" void ps2wii_trace_stage(const char *stage);
+extern "C" std::FILE *ps2wii_open_snapshot(std::uint32_t frame);
 #endif
 
 namespace ps2::kernel {
@@ -821,7 +822,35 @@ void trace_waits(std::uint32_t dispatches) {
     g_wait_sample = {};
 }
 
+// Read the EE's own memory and thread state at a vertical blank on the game
+// thread. The records are for offline inspection only and cannot resume a game.
+static void snapshot_ee(std::uint32_t frame) {
+    auto *out = ps2wii_open_snapshot(frame);
+    if (!out) return;
+    const std::uint32_t header[] = {0x45455331u, frame, static_cast<std::uint32_t>(g_threads.size()), kRamSize};
+    bool ok = std::fwrite(header, 1, sizeof header, out) == sizeof header;
+    for (const auto &[id, t] : g_threads) {
+        const auto &regs = id == g_current ? g_cpu.r : t.context.r;
+        std::uint32_t words[40]{};
+        words[0] = id;
+        words[1] = t.entry;
+        words[2] = (id == g_current ? g_cpu.pc : t.context.pc) & ~kUnwind;
+        words[3] = t.status;
+        words[4] = static_cast<std::uint32_t>(t.wait);
+        words[5] = t.wait_id;
+        diagnostic_module(t.entry, words[6]);
+        diagnostic_module(regs[31].w[0], words[7]);
+        for (unsigned i = 0; i < 32; ++i) words[8 + i] = regs[i].w[0];
+        ok = ok && std::fwrite(words, 1, sizeof words, out) == sizeof words;
+    }
+    for (unsigned pos = 0; ok && pos < kRamSize; pos += 65536)
+        ok = std::fwrite(g_ram + pos, 1, 65536, out) == 65536;
+    const int closed = std::fclose(out);
+    ps2wii_trace_stage(ok && !closed ? "ee_snapshot_saved" : "ee_snapshot_write_failed");
+}
+
 void trace_scheduled(std::uint32_t frame) {
+    snapshot_ee(frame);
     for (const auto &[id, t] : g_threads) {
         if (static_cast<unsigned>(id) >= g_thread_entries.size()) continue;
         const auto entries = g_thread_entries[id];
