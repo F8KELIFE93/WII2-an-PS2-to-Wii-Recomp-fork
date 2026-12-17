@@ -15,6 +15,8 @@ Contributions to the converter software are welcome. Start with a focused issue 
 
 ## Changes and checks
 
+Run `python -m tools.check --cxx g++` to run the same synthetic checks as GitHub Actions. Substitute `clang++` for GCC if needed. The command runs the Python suite, builds and executes the standalone C++20 tests with assertions enabled, and checks an English catalog round trip. It prints a short summary on success and the failed command's output on error. No Wii SDK or game files are needed. Keep all private tests and their outputs off GitHub.
+
 Run `python -m unittest discover -s tests -v` from the repository root with Python 3.10 or newer. These tests use synthetic data. You can work on the parser, placement logic, probe validation or interface translations without supplying a game. See [the build handoff](PROJECT_HANDOFF.md) for native diagnostics.
 
 For a Wii-side report, include the toolchain versions, the step that failed, the last diagnostic counters and a minimal reproduction. Keep raw logs, traces, memory snapshots, media, generated code, exact disc data and personal paths on your own computer. Review attachments before posting.

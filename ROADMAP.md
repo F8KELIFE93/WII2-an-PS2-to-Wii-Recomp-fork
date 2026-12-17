@@ -110,4 +110,13 @@ See [the latest trace](COMPATIBILITY.md#reproduction-history) and [next actions]
 
 ## Comparative research
 
+### Optional REA research and contributions
+
+- [x] Review [Reverse Engineer Anything](https://github.com/morluto/rea) for local PS2 and Wii analysis. Keep the converter independent of REA.
+- [ ] Recheck [PS2 Emotion Engine support](https://github.com/morluto/rea/issues/6746) and [the proposed Ghidra profile](https://github.com/morluto/rea/pull/5240). Verify the R5900 processor selection, ELF flags and delay slots on synthetic inputs before relying on the results.
+- [ ] Check [Windows Ghidra support](https://github.com/morluto/rea/blob/main/docs/providers/windows-ghidra-p0.md) and [Wii DOL import limits](https://github.com/morluto/rea/blob/main/docs/ghidra-dol.md) again when those features change. Test resident MEM1 code separately from dynamically loaded MEM2 banks. A DOL alone lacks those bank contents.
+- [ ] After the first recognizable picture, check existing tests and coordinate with maintainers on an uncovered case. Favor small synthetic R5900 or Wii address-range fixtures with explicit expected results. Keep game binaries, symbols, captures and generated code private.
+
+### Paired releases
+
 A future paired study can compare asset inventories, equivalent scenes and controller behavior in authorized releases on both platforms. Keep the source copies and extracts external. A commercial port does not establish a general mapping between PS2 and Wii instructions.
