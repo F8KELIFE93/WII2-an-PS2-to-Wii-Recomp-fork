@@ -80,6 +80,22 @@ Run `python -m tools.wii_probe compare-loads BEFORE AFTER` on two private export
 
 Diagnostics retain the first 32 activity counters as they leave the 256-event ring. This preserves early comparison points when the tests end at different times. Older counters can have no thread details because only the recent events retain thread records.
 
+For a longer diagnostic after collecting a placement profile, pass `PS2WII_REUSE_PROFILE=0` to Make. This skips the pair counters and the large per-checkpoint profile output. Existing profiles still guide linking. The resulting trace retains cumulative load totals in `activity_samples` and marks `overlay_profile_disabled`. It cannot supply a new placement profile. The default remains `1`.
+
+Recent thread samples include entry and return addresses, pending wakes and the count and last caller of system calls since the preceding sample. System calls from handlers can count toward the interrupted thread. `sleep_events` keeps the latest attempt for each sampled target and operation, with its original frame, guest cycle, caller, return address, handler address when present, outcome and pending wake count. The same event can appear in multiple snapshots. A blocked sleep records the provisional return value before rescheduling. Use the action and thread state to determine whether the thread resumed.
+
+Every 16 guest vertical blanks, `semaphores` lists valid semaphore IDs with activity or queued waiters, including the last callers of WaitSema and SignalSema. The per-ID counters cover the interval and can span ID reuse. The thread list also includes workers which never became runnable. Every 32 vertical blanks, `services` includes private IOP thread and SIF reports. A rolling trace may contain only part of a report.
+
+For a private, symbol-bearing XFF2 module from the same build, use the optional offline helper. Supply the target thread and the exact name of a suspected direct call from your local analysis. Omit `--vblank` to use the last retained sample.
+
+```text
+python -m tools.xff_trace <observations.json> <module.xff> --thread <id> --callee <symbol> --vblank <sample>
+```
+
+The helper matches a named JAL relocation eight bytes before the return address and requires a different thread entry to land on a named function at the same candidate base. It shows every match. The preceding 128 bytes of static calls may include unrelated code. Check the observed module base and actual control flow before changing behavior. Indirect calls, stripped symbols and an incomplete thread list can leave no match. Keep all output private.
+
+REA remains optional. Its [Windows Ghidra integration](https://github.com/morluto/rea/blob/main/docs/providers/windows-ghidra-p0.md) excludes ELF and DOL imports. Its [DOL analysis](https://github.com/morluto/rea/blob/main/docs/ghidra-dol.md) on supported hosts covers the resident MEM1 image and excludes the separate MEM2 code banks. Recheck the [proposed R5900 profile](https://github.com/morluto/rea/pull/5240) before trying it on an EE executable. The converter does not depend on REA.
+
 The loader resolves each unit's module-local block number to a validated table slot during initialization. Its lookup cache stores immutable unit metadata. It always checks bank residency before calling native code. When choosing unequal banks, the planner also tries ordering conflicts by the estimated cost of reloading both blocks per byte of reserved memory. This alternative must reduce the conflict count without increasing the size-weighted penalty. Both scores are estimates. Compare real reads at matched guest checkpoints before claiming a performance change.
 
 ## Synthetic verification
@@ -91,3 +107,5 @@ Compile and run `tests/overlay_lookup.cpp` the same way with assertions enabled.
 Use the same command with `tests/activity.cpp` to check partial reads, zero-length requests and cumulative byte counts beyond 4 GiB.
 
 `tests/trace_history.cpp` exercises chronological order, checkpoint retention, line length and repeated wraparound with a small ring.
+
+Compile `tests/controls.cpp` with `-I wii-input/include`. Its synthetic calibration packet matches `tests/test_input_profile.py`. The [input guide](wii-input/README.md) covers profile settings and limits. Compare runs with matching controller profile hashes.

@@ -145,6 +145,9 @@ class BankTests(unittest.TestCase):
             weights, conflicts = overlay_observations(chunks, [path])
             self.assertFalse(conflicts)
             self.assertEqual(weights, {("m", 0): 2, ("m", 8): 2})
+            path.write_text(json.dumps({**data, "overlay_profile_disabled": True}), encoding="utf-8")
+            with self.assertRaisesRegex(DiscError, "profiling was disabled"):
+                overlay_observations(chunks, [path])
             _, banks = assign_overlay_banks(chunks, {}, 17 << 20, 2 << 20, weights)
             self.assertNotEqual(banks["m", 0], banks["m", 8])
             data["overlay_load_samples"] = [0, 1, 2]

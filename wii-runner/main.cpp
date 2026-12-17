@@ -1,4 +1,5 @@
 #include "ps2wii/input.hpp"
+#include "ps2wii/controls.hpp"
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
 #include "ps2wii/trace_history.hpp"
 #endif
@@ -22,6 +23,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
@@ -80,7 +82,10 @@ std::atomic<std::uint32_t> g_trace_sync_complete{0};
 #endif
 int g_game_result = 1;
 bool g_input_initialized = false;
+ps2wii::input::Controls g_controls;
+bool g_controls_loaded = false;
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
+std::atomic<unsigned> g_input_seen{};
 std::atomic_flag g_trace_lock = ATOMIC_FLAG_INIT;
 #endif
 std::atomic<const char *> g_trace_latest{nullptr};
@@ -191,6 +196,10 @@ void flush_trace_file() {
     }
     std::fprintf(file, "checkpoint_begin %u\n", generation);
     if (g_vector_check_passed) std::fprintf(file, "vector_call_masks_passed\n");
+    std::fprintf(file, "input_profile_v1 loaded=%u primary=%u aim=%u trigger=%u board=%u seen=%02X\n",
+        static_cast<unsigned>(g_controls_loaded), static_cast<unsigned>(g_controls.primary),
+        static_cast<unsigned>(g_controls.aim), g_controls.trigger, static_cast<unsigned>(g_controls.board),
+        g_input_seen.load(std::memory_order_relaxed));
     g_trace.visit([file](const char *line) { std::fprintf(file, "%s\n", line); });
 #if defined(PS2WII_CODE_OVERLAYS)
     ps2wii::write_overlay_profile(file);
@@ -483,28 +492,47 @@ std::uint8_t ps2_pressure(float value) {
     return static_cast<std::uint8_t>(std::clamp(static_cast<int>(value * 255.0f), 0, 255));
 }
 
+void load_controls() {
+    std::FILE *file = std::fopen((g_root + "controls.bin").c_str(), "rb");
+    if (!file) {
+        if (errno != ENOENT) print_error("Could not open controls.bin.");
+        return;
+    }
+    std::uint8_t data[34 + 255 + 1]{};
+    const auto size = std::fread(data, 1, sizeof data, file);
+    const bool ok = !std::ferror(file) && std::feof(file);
+    std::fclose(file);
+    if (!ok || !ps2wii::input::decode_controls(data, size, g_guest_boot_arg, g_controls))
+        print_error("Invalid controls.bin or wrong boot argument for this title.");
+    g_controls_loaded = true;
+}
+
+void send_pad(const ps2wii::input::ControllerState &pad, int port) {
+    ps2::set_pad_connected(port, pad.connected);
+    ps2::set_pad_buttons(ps2_buttons(pad), port);
+    ps2::set_pad_axis(0, ps2_axis(pad.right_x), port);
+    ps2::set_pad_axis(1, ps2_axis(-pad.right_y), port);
+    ps2::set_pad_axis(2, ps2_axis(pad.left_x), port);
+    ps2::set_pad_axis(3, ps2_axis(-pad.left_y), port);
+    ps2::set_pad_pressure(8, ps2_pressure(pad.l2_analog), port);
+    ps2::set_pad_pressure(9, ps2_pressure(pad.r2_analog), port);
+}
+
 void poll_inputs() {
     using namespace ps2wii::input;
     ps2wii::input::poll();
-    const ControllerState &remote = ps2wii::input::remote(0);
-    ps2::set_pad_connected(0, remote.connected);
-    ps2::set_pad_buttons(ps2_buttons(remote), 0);
-    ps2::set_pad_axis(0, ps2_axis(remote.right_x), 0);
-    ps2::set_pad_axis(1, ps2_axis(-remote.right_y), 0);
-    ps2::set_pad_axis(2, ps2_axis(remote.left_x), 0);
-    ps2::set_pad_axis(3, ps2_axis(-remote.left_y), 0);
-    ps2::set_pad_pressure(8, ps2_pressure(remote.l2_analog), 0);
-    ps2::set_pad_pressure(9, ps2_pressure(remote.r2_analog), 0);
-
-    const ControllerState &cube = ps2wii::input::gamecube(0);
-    ps2::set_pad_connected(1, cube.connected);
-    ps2::set_pad_buttons(ps2_buttons(cube), 1);
-    ps2::set_pad_axis(0, ps2_axis(cube.right_x), 1);
-    ps2::set_pad_axis(1, ps2_axis(-cube.right_y), 1);
-    ps2::set_pad_axis(2, ps2_axis(cube.left_x), 1);
-    ps2::set_pad_axis(3, ps2_axis(-cube.left_y), 1);
-    ps2::set_pad_pressure(8, ps2_pressure(cube.l2_analog), 1);
-    ps2::set_pad_pressure(9, ps2_pressure(cube.r2_analog), 1);
+    const auto &wiimote = ps2wii::input::remote(0);
+    const auto &cube = gamecube(0);
+    const auto &board = balance_board();
+    const bool first_remote = primary_is_remote(g_controls, wiimote);
+    send_pad(map_primary(g_controls, first_remote ? wiimote : cube, first_remote, board), 0);
+    send_pad(first_remote ? cube : wiimote, 1);
+#if defined(PS2WII_BOOT_DIAGNOSTICS)
+    const unsigned seen = (wiimote.connected ? 1u : 0u) | (cube.connected ? 2u : 0u) |
+        (wiimote.ir_valid ? 4u : 0u) | (wiimote.motion_plus_valid ? 8u : 0u) |
+        (board.connected ? 16u : 0u) | (wiimote.zapper_trigger ? 32u : 0u);
+    if (seen & ~g_input_seen.load(std::memory_order_relaxed)) g_input_seen.fetch_or(seen, std::memory_order_relaxed);
+#endif
 }
 
 void *run_game(void *) {
@@ -625,11 +653,8 @@ int main(int, char **) {
     ps2::g_options.on_iop_code = record_uncompiled_iop;
 #endif
 
-    ps2wii::input::Config input_config{};
-    input_config.enable_ir = true;
-    input_config.enable_motion_plus = true;
-    input_config.wii_zapper_profile = true;
-    if (!ps2wii::input::initialize(input_config)) print_error("libogc could not initialize Wii input.");
+    load_controls();
+    if (!ps2wii::input::initialize(ps2wii::input::input_config(g_controls))) print_error("libogc could not initialize Wii input.");
     g_input_initialized = true;
     trace_stage("input_initialized");
 

@@ -1,0 +1,7 @@
+{
+  "boot": "cdrom0:\\SCUS_974.72;1",
+  "primary": "auto",
+  "aim": "ir",
+  "balance_board": "off",
+  "zapper_trigger": "off"
+}

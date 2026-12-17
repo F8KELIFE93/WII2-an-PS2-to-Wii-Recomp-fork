@@ -10,7 +10,7 @@
 | IOP translation | Linked 11 IRXs. Static scans from 24 earlier captures yielded 6,570 distinct address and instruction pairs, all present in the new 44,373-entry native table. This check cannot cover future paths. |
 | Resident EE execution | The runner initialized and dispatched to static PPC code at guest PC 0x00100010. |
 | Loaded native code | The overlay loader checked file size and CRC, loaded executable PPC code and recorded a return from unit 2, entry 171, at Wii address 0x92320704. |
-| Controls | No verified gameplay mapping for Wii Remote, IR, MotionPlus, Nunchuk, Classic Controller, GameCube, Zapper or Balance Board. |
+| Controls | The Wii diagnostic loaded a per-title IR profile and reported a Remote connection. No valid IR point or verified gameplay mapping has been demonstrated. |
 | Stability, saves and audio | No representative gameplay, sustained stability, saving or audio verification. |
 | Performance and graphics | Verified a 640×448 framebuffer copy. No confirmed game picture or gameplay baseline. Guest timing counters do not measure rendered FPS. |
 
@@ -103,3 +103,17 @@ The comparison matched 11 checkpoints from vertical blank 16 through 176, includ
 Run 30 used the same DOL and run 28 profile, this time including all 606 linked sizes. The 209 banks in index `83454ab7622be6379886c8c07b1b6ec1486ea94275eda7df2617c936d5855bfa` fit in 17 MiB. All 20 checkpoints matched run 29 through vertical blank 320. Cumulative traffic fell from 247 loads and 22,348,544 bytes to 232 loads and 19,409,496 bytes. All 232 distinct blocks in the retained reuse profile had been loaded exactly once. Over 480 seconds the test reached 332 guest vertical blanks, 327 copies and 11,690,751 dispatches. The vector check passed. The picture remained uniform with no explicit stop reported.
 
 Run 31 grouped three closely coupled units using the run 29 profile and a threshold of 5,000,000 reuses. The resident sources and DOL were unchanged. Index `b8346b88fe71f2e5758f2a5c4667f867beccf58d92c1b226bfa55e9ba057e319` placed 606 entries in 604 blocks and 152 banks using the grouping hint. The 480-second run reached 361 guest vertical blanks, 356 framebuffer copies, 11,693,074 dispatches and 245 overlay reads. The vector check passed. All 20 retained draw samples showed a single untextured sprite. From vertical blank 208 through 352 the main thread was sleeping at each retained sample. The trace contained no explicit stop or nonuniform image. Different grouping prevents a direct placement comparison with runs 28–30.
+
+### Thread and device diagnostics
+
+Run 32 added sleep and wake history with reuse profiling disabled. DOL `c3bbe68a6075256023ddf1cf9d03fc370e95a34a0974060451f760cd79b4858e` and index `3e9544dae00a5421d7593e8f6fa501228fd38c070564621c4ffc716c49c75405` kept the 606 sizes and placements of run 30. The 900-second test reached 726 guest vertical blanks, 721 framebuffer copies and 11,720,591 dispatches. The vector check passed. No explicit stop or nonuniform image appeared.
+
+At vertical blank 720 the main thread's recorded sleep dated to vertical blank 3. No corresponding wake request was observed. Other threads continued waking. Thread 6 recorded 2,724,836 system calls over the preceding 16 vertical blanks, including any calls from interrupt handlers. The last was SignalSema. The cumulative disc and code counters were unchanged from vertical blank 208 at 197 reads and 232 loads. The samples alone cannot show whether the main thread should be woken.
+
+Run 33 used the experimental [IR profile](wii-input/profiles/SCUS-97472-ir.json), DOL `7df9c5f79e51c5952824c7a202f8b01135cddee948bf90bf09642442ebdbc634` and index `27233059aa4b511dcc39ec0e0ecda9b5f35c4885cf9ead3684d60e5734b8d47c`. All 611 staged files passed SHA-256 readback. In 420 seconds the runner reached 319 guest vertical blanks and 314 framebuffer copies with no explicit stop or nonuniform picture. The vector check passed. The runner confirmed loading the profile, automatic primary controller selection and IR mode. It reported a Remote connection in the isolated Wii test, with no valid IR signal. This does not verify aiming, physical controller input or any gameplay action.
+
+Run 34 used the default controls, DOL `b673f88eb5c73fd83449821725ce00f9039fcacdcf46654d05517d15fa93edf8` and index `6974d48f4cfe973076bc61c9c8d9f544e04b97ede1e7dfb4b468dce427c925f1`. The 390-second test reached 294 guest vertical blanks, 289 framebuffer copies and 11,688,037 dispatches. The vector check passed. The last sampled color remained gray. There was no explicit stop.
+
+In the 16 vertical blanks ending at 288, semaphore 13 recorded 908,336 waits, 908,336 signals and zero blocks. The last waiter and signaler were both thread 6. Threads 2, 3 and 4 waited on separate semaphores. SIF samples at 256 and 288 showed no queued requests. The last recorded wake of thread 11 came from thread 9 at vertical blank 196. Thread 11 slept again 77 guest cycles later. Disc reads and code loads reached 197 and 232 respectively by 208 and then remained constant through 288.
+
+Offline correlation of that sleep return address against the manager module yielded one possible load base with a matching second thread entry. Resource-loading calls precede the sleep site in the file. Execution order, pending work and the cause of the uniform picture remain unverified.

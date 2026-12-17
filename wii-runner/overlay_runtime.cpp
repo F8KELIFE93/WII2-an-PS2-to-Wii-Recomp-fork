@@ -56,7 +56,7 @@ OverlayLookup g_units;
 std::ptrdiff_t g_loaded_chunk = -1;
 std::uint32_t g_active_overlay_calls = 0;
 bool g_ready = false;
-#if defined(PS2WII_BOOT_DIAGNOSTICS)
+#if defined(PS2WII_BOOT_DIAGNOSTICS) && !defined(PS2WII_NO_REUSE_PROFILE)
 OverlayProfile g_profile;
 #endif
 
@@ -123,7 +123,9 @@ bool load_chunk(std::size_t index, std::string &error) {
     if (chunk.resident) {
         g_loaded_chunk = static_cast<std::ptrdiff_t>(index);
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
+#if !defined(PS2WII_NO_REUSE_PROFILE)
         g_profile.touch(index, chunk.profile_slot, false);
+#endif
         static bool first_hit = true;
         if (first_hit) {
             first_hit = false;
@@ -197,7 +199,9 @@ bool load_chunk(std::size_t index, std::string &error) {
     chunk.resident = true;
     g_loaded_chunk = static_cast<std::ptrdiff_t>(index);
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
+#if !defined(PS2WII_NO_REUSE_PROFILE)
     g_profile.touch(index, chunk.profile_slot, true);
+#endif
     activity.code_load(chunk.bytes);
     if (trace) ps2wii_trace_stage("overlay_loaded");
 #endif
@@ -347,7 +351,11 @@ bool initialize_overlay_runtime(const std::string &game_root, std::string &error
 }
 
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
+#if defined(PS2WII_NO_REUSE_PROFILE)
+void write_overlay_profile(std::FILE *file) { std::fputs("overlay_profile_disabled\n", file); }
+#else
 void write_overlay_profile(std::FILE *file) { g_profile.write(file); }
+#endif
 #endif
 
 void invoke_overlay_unit(const char *module, std::uint32_t unit_index, ps2::Cpu &cpu,

@@ -66,6 +66,8 @@ Initialize once. Each **stage resets the scratch filesystem and discards previou
 
 Use `python -m tools.wii_probe compare-loads D:\work\run-01 D:\work\run-02` to compare two different bank placements for the same diagnostic executable. It reports cumulative code loads and bytes at matching guest checkpoints. See [the handoff](PROJECT_HANDOFF.md#reading-a-diagnostic-trace) for the comparison requirements.
 
+Add `--input-profile PATH` to the stage command to select [per-title Wii controls](wii-input/README.md#per-title-controls). Profile selection, sensor observations and verified gameplay are separate checks.
+
 The report separates a display request from a successful copy to the Wii framebuffer. A single-color image still counts as a copy. Diagnostic builds attempt to save the first source image with different RGB values as `first.bmp`. Check it visually before drawing conclusions about rendering. Keep this image, execution traces, recordings and build outputs private. See the [build handoff](PROJECT_HANDOFF.md) for using a matching report to guide code placement.
 
 Only use software and files you are authorized to examine. This repository contains no game images, BIOS, NAND, extracted game data, or generated game-specific binaries. Keep those files and all conversion outputs outside the repository.

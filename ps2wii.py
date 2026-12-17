@@ -1541,6 +1541,8 @@ def overlay_observations(units_by_chunk, profiles, linked_sizes=None):
             raise DiscError(f"Cannot read overlay profile {profile}: {exc}") from exc
         if not isinstance(report, dict) or report.get("overlay_layout") != overlay_layout_hash(layout):
             raise DiscError(f"Profile {profile} does not match the overlay plan")
+        if report.get("overlay_profile_disabled"):
+            raise DiscError(f"Reuse profiling was disabled in {profile}. Rebuild with PS2WII_REUSE_PROFILE=1.")
         if "overlay_memory_bytes" in report:
             sizes = report["overlay_memory_bytes"]
             if (not isinstance(sizes, list) or len(sizes) != len(keys)

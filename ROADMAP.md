@@ -45,7 +45,10 @@ A source translation or link does not pass a milestone that requires a running n
 - [x] Verify a display request and a 640×448 source copy to the Wii framebuffer.
 - [x] Trace scheduler activity and distinguish draw targets from displayed pages during the solid-color frames.
 - [x] Count code reloads, disc reads and scheduled threads at fixed guest vertical blank intervals. Reject comparisons when dispatch totals or disc activity differ.
-- [ ] Trace the main thread's sleep and wake requests and identify what work the active threads are waiting for during uniform frames.
+- [x] Trace main thread sleep and wake requests and measure system call activity during uniform frames.
+- [x] Separate semaphore traffic from blocking and correlate a sleeping worker with a candidate XFF2 call site using a second thread entry.
+- [ ] Verify the inferred module location at runtime and trace the worker's outstanding requests around the last resource reads.
+- [ ] Identify the work that prevents a recognizable picture after disc reads stop.
 - [ ] Identify the first nonuniform picture or the next unsupported execution path after the burst of thread switches.
 - [ ] Confirm a recognizable game picture, then verify a representative gameplay loop.
 - [x] Verify a generated code overlay returned on the Wii target.
@@ -63,6 +66,8 @@ A source translation or link does not pass a milestone that requires a running n
 
 ## 4. Wii devices — Prototype only
 
+- [x] Compile per-title controller profiles, bind them to the boot argument and test mapping with synthetic readings.
+- [x] Check Nunchuk and Classic Controller button separation against installed Wii headers at compile time.
 - [ ] Verify Wii Remote, Nunchuk, Classic Controller, and GameCube profiles in converted gameplay.
 - [ ] Verify IR aiming, including the requested IR Buster behavior.
 - [ ] Verify MotionPlus gyro input and per-title mapping.

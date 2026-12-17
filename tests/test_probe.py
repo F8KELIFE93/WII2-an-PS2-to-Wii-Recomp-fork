@@ -30,6 +30,10 @@ class ProbeTests(unittest.TestCase):
             export(b, "b", 32)
             point, = probe.compare_loads(a, b)["checkpoints"]
             self.assertEqual((point["guest_vblanks"], point["after_bytes"]), (32, 64))
+            staged = json.loads((b / "staged.json").read_text())
+            (b / "staged.json").write_text(json.dumps({**staged, "CONTROLS.BIN": "f" * 64}))
+            with self.assertRaisesRegex(ValueError, "matching disc"):
+                probe.compare_loads(a, b)
             export(b, "b", 32, dispatch=18)
             with self.assertRaisesRegex(ValueError, "vertical blank 32, dispatches 17 vs 18"):
                 probe.compare_loads(a, b)
@@ -63,6 +67,44 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(b["threads"], [{"id": 4, "entries": 68, "pc": "0x00000020",
                                          "state": "waiting", "wait": "semaphore", "object": 17}])
         self.assertEqual(probe.trace_summary(end[:-2])["activity_samples"], [])
+
+    def test_sleep_history_is_scoped_to_snapshot_and_keeps_original_timestamp(self):
+        io_line = (b"activity frame=80 dispatch=110 loads=1 code_bytes=4 reads=0 disc_bytes=0 "
+                   b"short=0 last_offset=0\n")
+        thread = (b"ee_thread frame=80 id=4 entries=0 pc=00000020 status=4 wait=1 object=0 "
+                  b"entry=00002000 ra=00002004 pending=0 calls=0 last=00000032 last_ra=00002004\n")
+        event = (b"ee_sleep frame=80 at=17 cycles=4294967377 syscall=32 caller=4 target=4 ra=00002004 "
+                 b"handler=00000000 action=blocked result=4 pending=0 count=6\n")
+        interrupt = (b"ee_sleep frame=80 at=76 cycles=5000000000 syscall=34 caller=0 target=9 ra=00001000 "
+                     b"handler=00001A00 action=rejected result=-1 pending=0 count=1\n")
+        trace = event + io_line + thread + event + event.replace(b"frame=80", b"frame=64") + interrupt + event[:-2]
+        data = probe.trace_summary(trace + b"\noverlay_profile_disabled\n")
+        self.assertTrue(data["overlay_profile_disabled"])
+        point, = data["activity_samples"]
+        worker, = point["threads"]
+        self.assertEqual((worker["entry"], worker["ra"], worker["pending_wakes"]), ("0x00002000", "0x00002004", 0))
+        self.assertIsNone(worker["last_syscall"])
+        a, b = point["sleep_events"]
+        self.assertEqual((a["at_frame"], a["cycles"], a["count"]), (17, 4294967377, 6))
+        self.assertIsNone(a["handler"])
+        self.assertEqual((b["syscall"], b["handler"], b["target"], b["result"]), (52, "0x00001A00", 9, -1))
+        active, = probe.trace_summary(io_line + thread.replace(b"calls=0", b"calls=1"))["activity_samples"]
+        self.assertEqual(active["threads"][0]["last_syscall"], 0x32)
+
+    def test_blocked_workers_and_service_reports_stay_in_their_window(self):
+        start = b"activity frame=32 dispatch=10 loads=1 code_bytes=4 reads=0 disc_bytes=0 short=0 last_offset=0\n"
+        sema = (b"ee_sema frame=32 id=2 tokens=0 queued=1 waits=20 blocks=8 signals=13 wakes=7 polls=5 "
+                b"misses=2 waiter=6/00001234 signaler=0/00000004\n")
+        service = b"service frame=32 kind=sif     SIF queued=2\n"
+        trace = sema + start + service + sema + sema[:-4] + b"\n" + service.replace(b"32", b"48")
+        point, = probe.trace_summary(trace)["activity_samples"]
+        self.assertEqual(point["services"], {"sif": ["SIF queued=2"]})
+        report, = point["semaphores"]
+        self.assertEqual((report["id"], report["queued"], report["misses"]), (2, 1, 2))
+        self.assertEqual(report["last_wait"], {"thread": 6, "ra": "0x00001234"})
+        self.assertEqual(report["last_signal"], {"thread": 0, "ra": "0x00000004"})
+        inactive, = probe.trace_summary(start + sema.replace(b"waits=20", b"waits=0"))["activity_samples"]
+        self.assertIsNone(inactive["semaphores"][0]["last_wait"])
 
     def test_execution_windows_must_pair_across_interleaved_output(self):
         sample = (b"ee_sample dispatch=131071 frame=14 pc=00101008 module=test module offset=00001008 "
@@ -194,6 +236,50 @@ class ProbeTests(unittest.TestCase):
             bank.write_bytes(b"fail")
             with self.assertRaisesRegex(ValueError, "does not match"):
                 probe.overlay_files(build)
+
+    def test_stage_title_profile_and_keep_prior_stage_if_validation_fails(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(probe, "SECTORS", 16384):
+            base = Path(tmp)
+            nonce = bytes(range(16))
+            boot = b"cdrom0:\\DEMO;1\n"
+            digest = lambda data: probe.hashlib.sha256(data).hexdigest()
+            (base / "game.elf").write_bytes(b"example")
+            (base / "boot.txt").write_bytes(boot)
+            (base / "disc.json").write_text(json.dumps({
+                "nonce": nonce.hex(), "sha256": digest(b"source"), "size": 6,
+                "boot_sha256": digest(boot), "elf_sha256": digest(b"example")}))
+            (base / "translation.json").write_text(json.dumps({"source_sha256": digest(b"example")}))
+            stamp = base / "wii-runner-overlay-aot" / ".ps2wii-build-config"
+            stamp.parent.mkdir()
+            stamp.write_text("STRICT_AOT=1\nCODE_OVERLAYS=1\nBOOT_DIAGNOSTICS=1\n"
+                             f"PS2WII_GENERATED={base / 'generated'}\n")
+            dol = base / "ps2wii-overlay-aot-probe.dol"
+            dol.write_bytes(b"fixture input_profile_v1 loaded=")
+            idx = base / "overlays.idx"
+            idx.write_bytes(b"index")
+            with (base / "sd.raw").open("wb") as card:
+                card.truncate(probe.SECTORS * probe.SECTOR)
+                card.seek(2 * probe.SECTOR)
+                card.write(probe.STAMP + nonce)
+                card.seek(probe.position(probe.ISO_CLUSTER))
+                card.write(b"source")
+            profile = base / "input.json"
+            profile.write_text(json.dumps({"boot": boot.decode().strip(), "aim": "ir"}))
+            with patch.object(probe, "overlay_files", return_value=(idx, {})), contextlib.redirect_stdout(io.StringIO()):
+                probe.stage(base, base, verify_disc=True, input_profile=profile)
+                manifest = (base / "staged.json").read_bytes()
+                self.assertEqual(json.loads(manifest)["CONTROLS.BIN"],
+                                 digest(probe.compile_profile(profile, boot.decode().strip())))
+                with (base / "sd.raw").open("rb") as card:
+                    card.seek(probe.position(4))
+                    self.assertIn(b"CONTROLSBIN", card.read(probe.CLUSTER))
+                profile.write_text('{"boot":"other"}')
+                with self.assertRaisesRegex(ValueError, "boot argument"):
+                    probe.stage(base, base, input_profile=profile)
+                dol.write_bytes(b"old runner")
+                with self.assertRaisesRegex(ValueError, "Rebuild"):
+                    probe.stage(base, base, input_profile=profile)
+                self.assertEqual((base / "staged.json").read_bytes(), manifest)
 
     def test_stale_trace_prevents_launch(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(probe.subprocess, "Popen") as launch:

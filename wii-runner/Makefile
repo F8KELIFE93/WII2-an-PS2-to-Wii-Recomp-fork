@@ -8,6 +8,13 @@ PYTHON ?= python
 PS2WII_OVERLAY_SLOT_BASE ?= 0x922E0000
 PS2WII_OVERLAY_SLOT_BYTES ?= 17825792
 PS2WII_OVERLAY_PROFILES ?=
+PS2WII_REUSE_PROFILE ?= 1
+ifneq ($(PS2WII_REUSE_PROFILE),1)
+ifneq ($(PS2WII_REUSE_PROFILE),0)
+$(error PS2WII_REUSE_PROFILE must be 0 or 1)
+endif
+endif
+export PS2WII_REUSE_PROFILE
 export PS2WII_OVERLAY_PROFILES PS2WII_OVERLAY_SLOT_BASE PS2WII_OVERLAY_SLOT_BYTES
 
 ifeq ($(strip $(PS2WII_GAME_OBJECTS)),)
@@ -184,6 +191,8 @@ $(BUILD_DIR)/third_party/ps2-native-recomp/runtime/src/kernel.o $(BUILD_DIR)/thi
 $(RUNTIME_OBJECTS): $(RUNTIME)/include/ps2/pace.hpp
 $(BUILD_DIR)/wii-runner/vector_probe.o: $(RUNTIME)/include/ps2/vu.hpp
 $(BUILD_DIR)/wii-runner/main.o: $(ROOT)/wii-runner/include/ps2wii/trace_history.hpp
+$(BUILD_DIR)/wii-runner/main.o: $(ROOT)/wii-input/include/ps2wii/controls.hpp
+$(BUILD_DIR)/wii-runner/main.o $(BUILD_DIR)/wii-input/src/input.o: $(ROOT)/wii-input/include/ps2wii/input.hpp
 
 $(BUILD_DIR)/vu-generated/%.o: $(PS2WII_VU_GENERATED)/%.cpp
 	@mkdir -p $(dir $@)
@@ -194,7 +203,10 @@ $(BUILD_DIR)/iop-generated/%.o: $(PS2WII_IOP_GENERATED)/%.cpp
 	$(CXX) $(MACHDEP) $(WII_CXXFLAGS) -c $< -o $@
 
 ifeq ($(CODE_OVERLAYS),1)
-$(BUILD_DIR)/wii-runner/overlay_runtime.o: $(ROOT)/wii-runner/include/ps2wii/overlay_profile.hpp
+$(BUILD_DIR)/wii-runner/overlay_runtime.o: $(ROOT)/wii-runner/include/ps2wii/overlay_profile.hpp $(BUILD_DIR)/.overlay-config
+ifeq ($(PS2WII_REUSE_PROFILE),0)
+$(BUILD_DIR)/wii-runner/overlay_runtime.o: private WII_CXXFLAGS += -DPS2WII_NO_REUSE_PROFILE
+endif
 $(BUILD_DIR)/wii-runner/overlay_runtime.o: $(ROOT)/wii-runner/include/ps2wii/overlay_lookup.hpp
 $(BUILD_DIR)/wii-runner/overlay_runtime.o $(BUILD_DIR)/wii-runner/main.o: $(ROOT)/wii-runner/include/ps2wii/overlay_dispatch.hpp $(ROOT)/wii-runner/include/ps2wii/overlay_config.hpp
 $(BUILD_DIR)/overlay-plan/overlay_trampolines.o: $(PS2WII_OVERLAY_PLAN)/overlay_trampolines.cpp

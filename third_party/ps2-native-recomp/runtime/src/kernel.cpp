@@ -24,6 +24,7 @@
 #include <vector>
 
 #if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+#include "iop/iop.hpp"
 extern "C" void ps2wii_trace_stage(const char *stage);
 #endif
 
@@ -117,6 +118,24 @@ struct WaitSample {
     std::uint32_t wait_ra{}, signal_ra{};
 } g_wait_sample;
 std::array<unsigned, 256> g_thread_entries{};
+struct SleepEvent {
+    const char *action{};
+    std::uint64_t cycles{};
+    std::uint32_t frame{}, number{}, ra{}, handler{}, count{};
+    int caller{}, target{}, result{}, pending{};
+};
+struct ThreadActivity {
+    SleepEvent sleep{}, wake{}, cancel{}, release{};
+    std::uint32_t last_syscall{}, last_ra{}, calls{};
+    bool changed{};
+};
+std::array<ThreadActivity, 256> g_activity{};
+struct SemaphoreActivity {
+    unsigned waits{}, blocked{}, signals{}, wakes{}, polls{}, misses{};
+    int waiter{}, signaler{};
+    std::uint32_t wait_ra{}, signal_ra{};
+};
+std::array<SemaphoreActivity, 256> g_sema_activity{};
 #endif
 int g_next_handler = 1;
 std::uint64_t g_order = 0;
@@ -132,6 +151,35 @@ struct GuestCall {
     std::uint64_t cycles, frame;  // game time and refresh count at entry
 };
 std::vector<GuestCall> g_guest_calls;
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+// Capture before rescheduling changes g_current and the guest registers.
+// Keep the last attempt per operation and target even across long sleeps.
+void sleep_event(const Cpu &c, unsigned n, const Thread *t, const char *action, int result) {
+    const int target = t ? t->id : static_cast<int>(c.r[4].w[0]);
+    const unsigned slot = t && static_cast<unsigned>(target) < g_activity.size() ? target : 0;
+    auto &a = g_activity[slot];
+    auto &event = n == 0x32 ? a.sleep : n == 0x33 || n == 0x34 ? a.wake :
+                  n == 0x35 || n == 0x36 ? a.cancel : a.release;
+    event = {action, now(), static_cast<std::uint32_t>(frame_count()), n, c.r[31].w[0],
+             g_guest_calls.empty() ? 0u : g_guest_calls.back().address, event.count + 1,
+             g_current, target, result, t ? t->wakeups : 0};
+    a.changed = true;
+}
+
+void report_sleep(std::uint32_t frame, const ThreadActivity &a) {
+    for (auto *e : {&a.sleep, &a.wake, &a.cancel, &a.release}) {
+        if (!e->action) continue;
+        char line[256];
+        std::snprintf(line, sizeof line,
+            "ee_sleep frame=%u at=%u cycles=%llu syscall=%02X caller=%d target=%d ra=%08X handler=%08X action=%s result=%d pending=%d count=%u",
+            frame, e->frame, static_cast<unsigned long long>(e->cycles), e->number, e->caller,
+            e->target, e->ra, e->handler, e->action, e->result, e->pending, e->count);
+        ps2wii_trace_stage(line);
+    }
+}
+#else
+inline void sleep_event(const Cpu &, unsigned, const Thread *, const char *, int) {}
+#endif
 // The innermost one again, for the window thread (the F9 report written when the emulation does not answer): kind << 24 | number
 // (0 = none), address, refresh count at entry. Relaxed: a hint read while the emulation runs.
 std::atomic<std::uint32_t> g_live_routine{0}, g_live_address{0};
@@ -540,6 +588,12 @@ int create_thread(Cpu &c) {
 }
 
 void reset_thread(Thread &t, std::uint32_t argument) {
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+    if (static_cast<unsigned>(t.id) < g_activity.size()) {
+        g_activity[t.id] = {};
+        g_thread_entries[t.id] = 0;
+    }
+#endif
     std::memset(&t.context, 0, sizeof t.context);
     t.context.pc = t.entry;
     t.context.r[4].sd[0] = static_cast<std::int32_t>(argument);
@@ -616,6 +670,15 @@ void signal_sema(Cpu &c, int id, bool interrupt) {
     }
     Semaphore &s = *found;
     ret(c, id);
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+    if (static_cast<unsigned>(id) < g_sema_activity.size()) {
+        auto &a = g_sema_activity[id];
+        ++a.signals;
+        if (!s.waiters.empty()) ++a.wakes;
+        a.signaler = g_current;
+        a.signal_ra = c.r[31].w[0];
+    }
+#endif
     if (!s.waiters.empty()) {
 #if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
         ++g_wait_sample.wakes;
@@ -643,6 +706,15 @@ void wait_sema(Cpu &c, int id) {
     }
     Semaphore &s = *found;
     ret(c, id);
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+    if (static_cast<unsigned>(id) < g_sema_activity.size()) {
+        auto &a = g_sema_activity[id];
+        ++a.waits;
+        if (s.count <= 0 && !g_in_handler) ++a.blocked;
+        a.waiter = g_current;
+        a.wait_ra = c.r[31].w[0];
+    }
+#endif
     if (s.count > 0) {
         --s.count;
         return;
@@ -669,6 +741,8 @@ void reset() {
 #if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
     g_wait_sample = {};
     g_thread_entries.fill(0);
+    g_activity.fill({});
+    g_sema_activity.fill({});
 #endif
     g_threads.clear();
     g_semas.clear();
@@ -751,15 +825,54 @@ void trace_scheduled(std::uint32_t frame) {
     for (const auto &[id, t] : g_threads) {
         if (static_cast<unsigned>(id) >= g_thread_entries.size()) continue;
         const auto entries = g_thread_entries[id];
-        if (!entries && id != g_current && id != 1) continue;
+        auto &a = g_activity[id];
+        // A thread waiting across the entire window can explain why others keep polling.
+        if (!entries && t.status == kDormant && !a.changed && !a.calls) continue;
         const auto pc = (id == g_current ? g_cpu.pc : t.context.pc) & ~kUnwind;
-        char line[128];
+        const auto ra = id == g_current ? g_cpu.r[31].w[0] : t.context.r[31].w[0];
+        char line[256];
         std::snprintf(line, sizeof line,
-            "ee_thread frame=%u id=%d entries=%u pc=%08X status=%d wait=%d object=%d",
-            frame, id, entries, pc, t.status, static_cast<int>(t.wait), t.wait_id);
+            "ee_thread frame=%u id=%d entries=%u pc=%08X status=%d wait=%d object=%d entry=%08X ra=%08X pending=%d calls=%u last=%08X last_ra=%08X",
+            frame, id, entries, pc, t.status, static_cast<int>(t.wait), t.wait_id, t.entry, ra, t.wakeups,
+            a.calls, a.last_syscall, a.last_ra);
         ps2wii_trace_stage(line);
+        report_sleep(frame, a);
+        a.changed = false;
+        a.calls = 0;
+    }
+    if (g_activity[0].changed) {
+        report_sleep(frame, g_activity[0]);
+        g_activity[0].changed = false;
     }
     g_thread_entries.fill(0);
+    for (unsigned id = 0; id < g_sema_activity.size(); ++id) {
+        const auto &a = g_sema_activity[id];
+        const auto *sem = g_sema_index[id];
+        if (!a.waits && !a.signals && !a.polls && (!sem || sem->waiters.empty())) continue;
+        char line[256];
+        std::snprintf(line, sizeof line,
+            "ee_sema frame=%u id=%u tokens=%d queued=%u waits=%u blocks=%u signals=%u wakes=%u polls=%u misses=%u waiter=%d/%08X signaler=%d/%08X",
+            frame, id, sem ? sem->count : -1, sem ? static_cast<unsigned>(sem->waiters.size()) : 0u,
+            a.waits, a.blocked, a.signals, a.wakes, a.polls, a.misses, a.waiter, a.wait_ra, a.signaler, a.signal_ra);
+        ps2wii_trace_stage(line);
+    }
+    g_sema_activity.fill({});
+    if (frame % 32 == 0) {
+        const auto services = [frame](const char *kind, const std::string &report) {
+            for (std::size_t pos = 0; pos < report.size();) {
+                const auto end = report.find('\n', pos);
+                const auto length = std::min<std::size_t>(200, (end == std::string::npos ? report.size() : end) - pos);
+                char line[256];
+                std::snprintf(line, sizeof line, "service frame=%u kind=%s %.*s", frame, kind,
+                              static_cast<int>(length), report.data() + pos);
+                if (length) ps2wii_trace_stage(line);
+                if (end == std::string::npos) break;
+                pos = end + 1;
+            }
+        };
+        services("sif", sif::open_calls_text());
+        services("iop", iop::thread_report());
+    }
 }
 #endif
 
@@ -1171,6 +1284,14 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     std::uint32_t n = c.r[3].w[0];
     const bool interrupt_variant = (n & 0x80000000u) != 0;
     if (interrupt_variant) n = 0u - n;
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+    if (g_current > 0 && static_cast<unsigned>(g_current) < g_activity.size()) {
+        auto &a = g_activity[g_current];
+        ++a.calls;
+        a.last_syscall = n;
+        a.last_ra = c.r[31].w[0];
+    }
+#endif
     crash::note_syscall(n, pc);  // a crash report names the game's last system call (one relaxed store)
     if (n < 0x100u) {
         const std::uint32_t custom = ld32(kSyscallTable + n * 4u);
@@ -1299,10 +1420,11 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     case 0x2D: case 0x2E: {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (t && (t->status == kWait || t->status == kWaitSuspend) && t->wait != kWaitPace) {
+            sleep_event(c, n, t, "released", t->id);
             for (auto &[id, s] : g_semas) s.waiters.erase(std::remove(s.waiters.begin(), s.waiters.end(), t->id), s.waiters.end());
             release(*t, -418);
             if (n == 0x2D) reschedule(c);
-        }
+        } else sleep_event(c, n, t, "ignored", t ? t->id : -1);
         ret(c, t ? t->id : -1);
         break;
     }
@@ -1320,7 +1442,12 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     case 0x32: {
         Thread *t = current();
         ret(c, g_current);
-        if (t->wakeups > 0) { --t->wakeups; break; }
+        if (t->wakeups > 0) {
+            --t->wakeups;
+            sleep_event(c, n, t, "consumed", g_current);
+            break;
+        }
+        sleep_event(c, n, t, "blocked", g_current);
         block_current(c, kWaitSleep, 0);
         break;
     }
@@ -1328,13 +1455,19 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         // A thread cannot wake itself, and a dormant thread has nothing to wake. The interrupt variant
         // keeps counting for the thread it interrupted.
         Thread *t = thread(static_cast<int>(arg(c, 0)));
-        if (!t || t->status == kDormant || (n == 0x33 && t == current())) { ret(c, -1); break; }
+        if (!t || t->status == kDormant || (n == 0x33 && t == current())) {
+            sleep_event(c, n, t, "rejected", -1);
+            ret(c, -1);
+            break;
+        }
         ret(c, t->id);
         if (t->wait == kWaitSleep) {
             release(*t, t->id);
+            sleep_event(c, n, t, "woke", t->id);
             if (n == 0x33) reschedule(c);
         } else {
             ++t->wakeups;
+            sleep_event(c, n, t, "queued", t->id);
         }
         break;
     }
@@ -1342,6 +1475,7 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         ret(c, t ? t->wakeups : -1);
         if (t) t->wakeups = 0;
+        sleep_event(c, n, t, t ? "cleared" : "rejected", static_cast<int>(c.r[2].sd[0]));
         break;
     }
     case 0x37: case 0x38: {
@@ -1442,6 +1576,11 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
 #if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
         ++g_wait_sample.polls;
         if (it == g_semas.end() || it->second.count <= 0) ++g_wait_sample.misses;
+        if (it != g_semas.end() && static_cast<unsigned>(it->first) < g_sema_activity.size()) {
+            auto &a = g_sema_activity[it->first];
+            ++a.polls;
+            if (it->second.count <= 0) ++a.misses;
+        }
 #endif
         if (it == g_semas.end() || it->second.count <= 0) { ret(c, -1); break; }
         --it->second.count;

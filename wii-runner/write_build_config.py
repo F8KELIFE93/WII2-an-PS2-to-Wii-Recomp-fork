@@ -31,7 +31,8 @@ def main() -> int:
         return 2
 
     stamp = Path(sys.argv[1])
-    keys = ("PS2WII_OVERLAY_PROFILES", "PS2WII_OVERLAY_SLOT_BASE", "PS2WII_OVERLAY_SLOT_BYTES") if len(sys.argv) == 3 else KEYS
+    keys = ("PS2WII_OVERLAY_PROFILES", "PS2WII_OVERLAY_SLOT_BASE", "PS2WII_OVERLAY_SLOT_BYTES",
+            "PS2WII_REUSE_PROFILE") if len(sys.argv) == 3 else KEYS
     payload = "".join(f"{key}={os.environ.get(key, '')}\n" for key in keys).encode("utf-8")
     try:
         if stamp.read_bytes() == payload:

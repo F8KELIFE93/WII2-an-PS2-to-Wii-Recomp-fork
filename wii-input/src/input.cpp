@@ -12,7 +12,7 @@ namespace {
 
 constexpr unsigned kControllerCount = 4;
 #ifndef PS2WII_MOTION_PLUS_EXPANSION_TYPE
-#define PS2WII_MOTION_PLUS_EXPANSION_TYPE 5
+#define PS2WII_MOTION_PLUS_EXPANSION_TYPE EXP_MOTION_PLUS
 #endif
 constexpr int kMotionPlusType = PS2WII_MOTION_PLUS_EXPANSION_TYPE;
 constexpr float kPi = 3.14159265358979323846f;
@@ -24,7 +24,7 @@ ControllerState g_remotes[kControllerCount]{};
 ControllerState g_gamecube[kControllerCount]{};
 BalanceBoardState g_balance_board{};
 
-void set_button(ControllerState& state, std::uint32_t source, std::uint32_t mask, Button target) {
+constexpr void set_button(ControllerState& state, std::uint32_t source, std::uint32_t mask, Button target) {
     if ((source & mask) != 0) state.buttons |= static_cast<std::uint32_t>(target);
 }
 
@@ -52,13 +52,20 @@ void configure_remote(unsigned channel) {
     g_remote_configured[channel] = true;
 }
 
-void map_remote_buttons(ControllerState& state, std::uint32_t held) {
+constexpr void map_remote_buttons(ControllerState& state, std::uint32_t held, int expansion) {
+    // Nunchuk Z and C reuse the Classic Up and Left bits in libogc.
+    if (expansion == WPAD_EXP_NUNCHUK) {
+        set_button(state, held, WPAD_NUNCHUK_BUTTON_C, L1);
+        set_button(state, held, WPAD_NUNCHUK_BUTTON_Z, L2);
+        if (held & WPAD_NUNCHUK_BUTTON_Z) state.l2_analog = 1.0f;
+    }
+    if (expansion != WPAD_EXP_CLASSIC) held &= 0xffffu;
     set_button(state, held, WPAD_BUTTON_A | WPAD_CLASSIC_BUTTON_A, Cross);
     set_button(state, held, WPAD_BUTTON_B | WPAD_CLASSIC_BUTTON_B, Circle);
     set_button(state, held, WPAD_BUTTON_1 | WPAD_CLASSIC_BUTTON_Y, Square);
     set_button(state, held, WPAD_BUTTON_2 | WPAD_CLASSIC_BUTTON_X, Triangle);
-    set_button(state, held, WPAD_NUNCHUK_BUTTON_C | WPAD_CLASSIC_BUTTON_FULL_L, L1);
-    set_button(state, held, WPAD_NUNCHUK_BUTTON_Z | WPAD_CLASSIC_BUTTON_ZL, L2);
+    set_button(state, held, WPAD_CLASSIC_BUTTON_FULL_L, L1);
+    set_button(state, held, WPAD_CLASSIC_BUTTON_ZL, L2);
     set_button(state, held, WPAD_CLASSIC_BUTTON_FULL_R, R1);
     set_button(state, held, WPAD_CLASSIC_BUTTON_ZR, R2);
     set_button(state, held, WPAD_BUTTON_PLUS | WPAD_CLASSIC_BUTTON_PLUS, Start);
@@ -68,6 +75,16 @@ void map_remote_buttons(ControllerState& state, std::uint32_t held) {
     set_button(state, held, WPAD_CLASSIC_BUTTON_LEFT | WPAD_BUTTON_LEFT, DpadLeft);
     set_button(state, held, WPAD_CLASSIC_BUTTON_RIGHT | WPAD_BUTTON_RIGHT, DpadRight);
 }
+
+// Check the shared expansion bits against the SDK used for the Wii build.
+static_assert([] {
+    ControllerState nunchuk{}, classic{}, other{};
+    map_remote_buttons(nunchuk, WPAD_BUTTON_A | WPAD_NUNCHUK_BUTTON_C | WPAD_NUNCHUK_BUTTON_Z, WPAD_EXP_NUNCHUK);
+    map_remote_buttons(classic, WPAD_CLASSIC_BUTTON_UP | WPAD_CLASSIC_BUTTON_LEFT, WPAD_EXP_CLASSIC);
+    map_remote_buttons(other, WPAD_NUNCHUK_BUTTON_Z, WPAD_EXP_NONE);
+    return nunchuk.buttons == (Cross | L1 | L2) && nunchuk.l2_analog == 1.0f &&
+           classic.buttons == (DpadUp | DpadLeft) && other.buttons == 0;
+}());
 
 void read_remote(unsigned channel) {
     ControllerState state{};
@@ -89,7 +106,7 @@ void read_remote(unsigned channel) {
     }
 
     const std::uint32_t held = WPAD_ButtonsHeld(static_cast<s32>(channel));
-    map_remote_buttons(state, held);
+    map_remote_buttons(state, held, data->exp.type);
 
     if (data->exp.type == WPAD_EXP_CLASSIC) {
         state.left_x = stick_x(data->exp.classic.ljs);
@@ -109,9 +126,7 @@ void read_remote(unsigned channel) {
         state.ir_y = data->ir.y;
     }
 
-    // libogc's public WPAD header omits a named MotionPlus expansion constant;
-    // its current expansion enum assigns MotionPlus value 5. Keep the check
-    // explicit so data from a Nunchuk is never mistaken for gyro samples.
+    // Read the expansion union only when wiiuse identifies a gyro.
     if (g_config.enable_motion_plus && data->exp.type == kMotionPlusType) {
         state.motion_plus_valid = true;
         state.gyro_x = data->exp.mp.rx;

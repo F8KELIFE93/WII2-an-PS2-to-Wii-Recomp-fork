@@ -8,7 +8,7 @@ Build a reusable native PowerPC converter with optional title adapters. Only tra
 
 ## Latest verified progress
 
-- One authorized US source is under analysis, Shadow of the Colossus. No title is playable. No controls, audio, saves, graphics or performance improvements are verified.
+- One authorized US source is under analysis, Shadow of the Colossus. No title is playable. Profile loading and reduced code reads are verified. Gameplay controls, audio, saves, a recognizable game picture and frame rate remain unverified.
 - The EE translation produced 167 C++ files from the ELF and three XFF candidates. The first seven-block build showed a **return from a loaded native PPC overlay** at 0x92320704, in addition to static EE code. The profiled build groups 153 units into 148 blocks sharing a 17 MiB code reservation. Bank count depends on the input profile.
 - The IRX linker places 11 modules and discovers 1,806 roots. A single linked image yields 44,373 strict IOP entries. Repeating the generation with 23 older captures added produced an identical instruction table. The other historical count of 130,676 included scanning zero-filled memory. Never apply a link report's roots to arbitrary snapshots.
 - At 163 dispatches the EE main thread was waiting on semaphore 13 after an asynchronous FILEIO stat. The disc RPC and six LOADFILE calls had already returned. FILEIO wrote its result to IOP RAM instead of the registered EE buffer. Correcting that destination let the completion handler signal the waiting thread. The earlier report confused an initial count of one with a semaphore ID.
@@ -27,6 +27,12 @@ Use a fresh directory for each `--ee-unit-kib` value. The 16 KiB default reprodu
 
 Run 29 used the same 4 KiB DOL with 154 banks. The runs matched at 11 checkpoints. At guest vertical blank 176, the cumulative load count fell from 12,700 to 212. Run 30 matched all 20 run 29 checkpoints through 320 using 209 banks. It loaded each of the 232 observed blocks once. The display was still gray after loading stopped. Three units of the same module accounted for most repeated transitions. Avoid comparing grouped profiles with `compare-loads`, which requires identical unit grouping.
 
-Run 31 used the run 29 profile with `--min-reuses 5000000` and the resulting grouping hint. The 604-block build reached 361 guest vertical blanks and 356 copies. Each of 20 retained draw samples had one untextured sprite. Investigate the sleep and wake calls for the main thread and the work done by thread 6 after disc reads stop. Capture the caller, target, result and guest time for transitions. Check whether a wake is expected before changing scheduling. Preserve the existing SEM and FILEIO behavior.
+Run 31 grouped three units using the run 29 profile with `--min-reuses 5000000`. Run 32 returned to the run 30 placement with `PS2WII_REUSE_PROFILE=0` and reached 726 guest vertical blanks. The main thread slept at vertical blank 3 with no observed wake request. Other threads woke normally. At vertical blank 720 thread 6 recorded more than 2.7 million system calls in 16 vertical blanks. Preserve FILEIO completion behavior.
+
+Run 33 confirmed that the Wii diagnostic loaded the US IR profile and saw a Remote connection. It saw no valid IR point. See [the input guide](wii-input/README.md) for the profile schema and synthetic test coverage. The title still has no verified gameplay control mapping.
+
+Run 34 reached 294 guest vertical blanks and 289 framebuffer copies. The screen remained gray. Semaphore 13 had 908,336 waits and signals each with no blocks in the last complete interval. The SIF samples showed no queued requests. Thread 11 last slept at vertical blank 196 after a wake from thread 9. The private XFF2 correlation tool found one candidate near resource loading, corroborated by thread 12's entry. See the [handoff](PROJECT_HANDOFF.md) for limits and reproduction.
+
+Next, record the actual module base for the sleep return address and capture thread 9's work requests and thread 11's completion state around vertical blanks 176–208. Check whether more work was queued after the last wake. Do not force wakeups or bypass waits.
 
 The Windows `build-diagnostic` run from a fresh output folder completed all eight original stages. Its DOL ran on the Wii target and returned from a loaded PPC overlay. All generated EE objects matched the earlier build. Removing the timestamp from the Wii runner gave matching hashes after forcing the affected object to recompile. Keep the GCC vector calling convention warning on the verification list.

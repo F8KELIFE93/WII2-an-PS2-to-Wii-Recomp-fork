@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import tempfile
 import zlib
 
 from ps2wii import IsoImage, boot_executable, boot_path, overlay_layout_hash
+from tools.input_profile import BUTTONS, compile_profile
 
 
 # Fixed 4 GiB FAT32 superfloppy. Clusters 2..4 hold /, /apps and /apps/ps2wii.
@@ -150,7 +152,7 @@ def overlay_files(build):
     return package / "overlays.idx", files
 
 
-def stage(folder: Path, build: Path, verify_disc=False):
+def stage(folder: Path, build: Path, verify_disc=False, input_profile: Path | None = None):
     """Reset a disposable card's filesystem, preserving only the verified disc extent."""
     info = json.loads((folder / "disc.json").read_text(encoding="utf-8"))
     size = info["size"]
@@ -169,6 +171,13 @@ def stage(folder: Path, build: Path, verify_disc=False):
     for name, field in (("GAME.ELF", "elf_sha256"), ("BOOT.TXT", "boot_sha256")):
         if hashlib.sha256(files[name].read_bytes()).hexdigest() != info[field]:
             raise ValueError(f"{name} changed since initialization")
+    if input_profile is not None:
+        if b"input_profile_v1 loaded=" not in dol.read_bytes():
+            raise ValueError("This diagnostic does not advertise controller profile support. Rebuild the Wii runner.")
+        boot = files["BOOT.TXT"].read_text(encoding="ascii").strip()
+        if ":" not in boot:
+            boot = "cdrom0:\\" + boot
+        files["CONTROLS.BIN"] = compile_profile(input_profile, boot)
     image = folder / "sd.raw"
     if image.is_symlink() or image.stat().st_nlink != 1 or image.stat().st_size != SECTORS * SECTOR:
         raise ValueError("Expected a private 4 GiB scratch image")
@@ -193,7 +202,7 @@ def stage(folder: Path, build: Path, verify_disc=False):
     extents = {}
     banks = bytearray()
     for number, (name, path) in enumerate(files.items()):
-        length = path.stat().st_size
+        length = len(path) if isinstance(path, bytes) else path.stat().st_size
         first = allocate(length)
         extents[name] = first, length
         if name in overlays:
@@ -221,7 +230,8 @@ def stage(folder: Path, build: Path, verify_disc=False):
         (folder / "staged.json").unlink(missing_ok=True)
         for name, (cluster, length) in extents.items():
             card.seek(position(cluster))
-            with files[name].open("rb") as source:
+            item = files[name]
+            with (io.BytesIO(item) if isinstance(item, bytes) else item.open("rb")) as source:
                 hashes[name] = transfer(source, length, card)
             card.seek(position(cluster))
             if transfer(card, length) != hashes[name]:
@@ -375,7 +385,18 @@ def activity_samples(lines):
         r"disc_bytes=(\d+) short=(\d+) last_offset=(\d+)")
     thread = re.compile(
         r"ee_thread frame=(\d+) id=(\d+) entries=(\d+) pc=([0-9A-F]{8}) status=(\d+) "
-        r"wait=(\d+) object=(-?\d+)")
+        r"wait=(\d+) object=(-?\d+)(?: entry=([0-9A-F]{8}) ra=([0-9A-F]{8}) pending=(-?\d+) "
+        r"calls=(\d+) last=([0-9A-F]{8}) last_ra=([0-9A-F]{8}))?")
+    sleep = re.compile(
+        r"ee_sleep frame=(\d+) at=(\d+) cycles=(\d+) syscall=([0-9A-F]{2}) caller=(-?\d+) "
+        r"target=(-?\d+) ra=([0-9A-F]{8}) handler=([0-9A-F]{8}) "
+        r"action=(blocked|consumed|woke|queued|rejected|cleared|released|ignored) "
+        r"result=(-?\d+) pending=(-?\d+) count=(\d+)")
+    sema = re.compile(
+        r"ee_sema frame=(\d+) id=(\d+) tokens=(-?\d+) queued=(\d+) waits=(\d+) blocks=(\d+) "
+        r"signals=(\d+) wakes=(\d+) polls=(\d+) misses=(\d+) waiter=(\d+)/([0-9A-F]{8}) "
+        r"signaler=(\d+)/([0-9A-F]{8})")
+    service = re.compile(r"service frame=(\d+) kind=(iop|sif) (.+)")
     states = {1: "running", 2: "ready", 4: "waiting", 8: "suspended", 12: "waiting_suspended", 16: "dormant"}
     waits = {0: None, 1: "sleep", 2: "semaphore", 3: "pacing"}
     sample = None
@@ -389,13 +410,49 @@ def activity_samples(lines):
                 sample["last_offset"] = None
             sample["threads"] = []
         elif sample is not None and (m := thread.fullmatch(line)) and int(m[1]) == sample["guest_vblanks"]:
-            sample["threads"].append({
+            details = {
                 "id": int(m[2]), "entries": int(m[3]), "pc": "0x" + m[4],
                 "state": states.get(int(m[5]), "unknown"), "wait": waits.get(int(m[6]), "unknown"),
                 "object": int(m[7]) if int(m[6]) in (2, 3) else None,
+            }
+            if m[8] is not None:
+                calls = int(m[11])
+                details.update(entry="0x" + m[8], ra="0x" + m[9], pending_wakes=int(m[10]), syscalls=calls,
+                               last_syscall=int(m[12], 16) if calls else None,
+                               last_syscall_ra="0x" + m[13] if calls else None)
+            sample["threads"].append(details)
+        elif sample is not None and (m := sleep.fullmatch(line)) and int(m[1]) == sample["guest_vblanks"]:
+            sample.setdefault("sleep_events", []).append({
+                "at_frame": int(m[2]), "cycles": int(m[3]), "syscall": int(m[4], 16),
+                "caller": int(m[5]), "target": int(m[6]), "ra": "0x" + m[7],
+                "handler": "0x" + m[8] if int(m[8], 16) else None, "action": m[9],
+                "result": int(m[10]), "pending_wakes": int(m[11]), "count": int(m[12]),
             })
+        elif sample is not None and (m := sema.fullmatch(line)) and int(m[1]) == sample["guest_vblanks"]:
+            fields = ("id", "tokens", "queued", "waits", "blocks", "signals", "wakes", "polls", "misses")
+            record = dict(zip(fields, map(int, m.groups()[1:10])))
+            for field, index in (("waits", 11), ("signals", 13)):
+                record["last_" + field[:-1]] = (
+                    {"thread": int(m[index]), "ra": "0x" + m[index + 1]} if record[field] else None)
+            sample.setdefault("semaphores", []).append(record)
+        elif sample is not None and (m := service.fullmatch(line)) and int(m[1]) == sample["guest_vblanks"]:
+            sample.setdefault("services", {}).setdefault(m[2], []).append(m[3].strip())
     if sample is not None:
         yield sample
+
+
+def input_observation(lines):
+    for line in reversed(lines):
+        match = re.fullmatch(r"input_profile_v1 loaded=([01]) primary=([012]) aim=([012]) "
+                             r"trigger=(\d{1,2}) board=([01]) seen=([0-9A-F]{2})", line)
+        if match and int(match[4]) <= len(BUTTONS):
+            devices = ("remote", "gamecube", "ir", "motion_plus", "balance_board", "zapper_trigger")
+            return {"loaded": match[1] == "1", "primary": ("auto", "remote", "gamecube")[int(match[2])],
+                    "aim": ("stick", "ir", "motion_plus")[int(match[3])],
+                    "zapper_trigger": (BUTTONS + ("off",))[int(match[4])],
+                    "balance_board": "left_stick" if match[5] == "1" else "off",
+                    "signals_seen": [name for bit, name in enumerate(devices) if int(match[6], 16) & (1 << bit)]}
+    return None
 
 
 def trace_summary(trace: bytes):
@@ -410,6 +467,7 @@ def trace_summary(trace: bytes):
                     if (m := re.fullmatch(r"display_sample copy=(\d+) primitives=(\d+) rgb=([0-9A-F]{6})", line))), None)
     return {
         "activity_samples": list(activity_samples(lines)),
+        "input_profile": input_observation(lines),
         "execution_windows": list(execution_windows(lines)),
         "draw_samples": list(draw_samples(lines)),
         "runner_boot_observed": "boot_complete" in lines,
@@ -419,6 +477,7 @@ def trace_summary(trace: bytes):
         "overlay_reuse_observed": "overlay_resident_reuse" in lines,
         "overlay_caller_restored": "overlay_caller_restored" in lines,
         "overlay_profile_truncated": "overlay_profile_truncated" in lines,
+        "overlay_profile_disabled": "overlay_profile_disabled" in lines,
         "overlay_references": int(totals[1]) if totals else None,
         "overlay_reads": int(totals[2]) if totals else None,
         "overlay_reuse_pairs": [list(map(int, m.groups())) for line in lines
@@ -488,6 +547,8 @@ def compare_loads(before: Path, after: Path):
             raise ValueError(f"Invalid staged manifest in {folder}")
         hashes = [staged.get(k) for k in ("GAME.ISO", "GAME.ELF", "BOOT.TXT", "BOOT.DOL", "OVERLAYS.IDX")]
         hashes.insert(4, observations.get("overlay_layout"))
+        if "CONTROLS.BIN" in staged:
+            hashes.insert(4, staged["CONTROLS.BIN"])
         if any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h) for h in hashes):
             raise ValueError(f"Missing or invalid build identity in {folder}")
         by_frame = {}
@@ -596,6 +657,12 @@ def inspect(folder: Path, output: Path | None, summary_only=False):
             if hashlib.sha256(index).hexdigest() != manifest["OVERLAYS.IDX"]:
                 raise ValueError("Overlay index differs from the staged package")
             observations["overlay_layout"], observations["overlay_memory_bytes"] = index_dimensions(index)
+            if "CONTROLS.BIN" in manifest:
+                if ("controls.bin" not in entries or
+                        hashlib.sha256(read(*entries["controls.bin"][:2])).hexdigest() != manifest["CONTROLS.BIN"]):
+                    raise ValueError("Controller profile differs from the staged package")
+                if not (observations["input_profile"] or {}).get("loaded"):
+                    observations["input_error"] = "Wii runner did not confirm loading the staged profile"
         summary = json.dumps(observations, indent=2)
         if output:
             output.mkdir(parents=True, exist_ok=False)
@@ -646,6 +713,7 @@ def main():
     prepare.add_argument("folder", type=Path)
     prepare.add_argument("build", type=Path)
     prepare.add_argument("--verify-disc", action="store_true", help="rehash the cached disc extent")
+    prepare.add_argument("--input-profile", type=Path, help="title-specific controller JSON for this test")
     test = commands.add_parser("run", help="run a freshly staged Wii DOL with a temporary Dolphin profile")
     test.add_argument("folder", type=Path)
     test.add_argument("build", type=Path)
@@ -673,7 +741,7 @@ def main():
             lock.touch(exist_ok=False)
             try:
                 if args.command == "stage":
-                    stage(args.folder, args.build, args.verify_disc)
+                    stage(args.folder, args.build, args.verify_disc, args.input_profile)
                 elif args.command == "run":
                     run(args.folder, args.build, args.dolphin, args.seconds)
                 else:
