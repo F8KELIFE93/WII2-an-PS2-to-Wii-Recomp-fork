@@ -286,6 +286,11 @@ def run(folder: Path, build: Path, dolphin: Path, seconds: int):
 
 
 def index_layout(index: bytes):
+    return index_dimensions(index)[0]
+
+
+def index_dimensions(index: bytes):
+    """Return the layout fingerprint and linked sizes in the same index order."""
     if len(index) < 24:
         raise ValueError("Truncated overlay layout")
     magic, version, _, _, chunks, units = struct.unpack_from(">4s5I", index)
@@ -293,9 +298,9 @@ def index_layout(index: bytes):
     if (magic != b"P2WI" or version not in (1, 2) or not 0 < chunks <= 4096 or not 0 < units <= 65536
             or len(index) != 24 + chunks * stride + units * 76):
         raise ValueError("Invalid overlay layout")
-    layout, payloads, seen = {}, {}, set()
+    layout, payloads, seen, memory_bytes = {}, {}, set(), []
     for i in range(chunks):
-        name, chunk, size = struct.unpack_from(">64sII", index, 24 + i * stride)
+        name, chunk, size, memory = struct.unpack_from(">64sIII", index, 24 + i * stride)
         key = name.split(b"\0", 1)[0].decode("ascii"), chunk
         if not key[0] or b"\0" not in name:
             raise ValueError("Invalid overlay module name")
@@ -303,6 +308,7 @@ def index_layout(index: bytes):
             raise ValueError("Duplicate overlay chunk")
         layout[key] = []
         payloads[key] = size
+        memory_bytes.append(memory)
     for i in range(units):
         name, unit, chunk, offset = struct.unpack_from(">64sIII", index, 24 + chunks * stride + i * 76)
         key = name.split(b"\0", 1)[0].decode("ascii"), chunk
@@ -315,7 +321,81 @@ def index_layout(index: bytes):
             raise ValueError("Duplicate overlay unit")
         seen.add(identity)
         layout[key].append(unit)
-    return overlay_layout_hash(layout)
+    return overlay_layout_hash(layout), memory_bytes
+
+
+def execution_windows(lines):
+    """Pair only complete execution and wait records from the rolling trace."""
+    sample = re.compile(
+        r"ee_sample dispatch=(\d+) frame=(\d+) pc=([0-9A-F]{8}) module=(.{1,24}) "
+        r"offset=([0-9A-F]{8}) ra=([0-9A-F]{8}) thread=(-?\d+) reason=(\w+) "
+        r"budget=(-?\d+) time=(\d+) next=(-?\d+) due_in=(\d+)")
+    waits = re.compile(
+        r"ee_waits dispatch=(\d+) switches=(\d+) waits=(\d+) blocked=(\d+) signals=(\d+) "
+        r"wakes=(\d+) polls=(\d+) misses=(\d+) last_block=(-?\d+)/(-?\d+)/([0-9A-F]{8}) "
+        r"last_wake=(-?\d+)/(-?\d+)/([0-9A-F]{8})")
+    pending = None
+    for line in lines:
+        if line.startswith("ee_sample "):
+            pending = sample.fullmatch(line)
+        elif pending and (w := waits.fullmatch(line)) and w[1] == pending[1]:
+            m, pending = pending, None
+            yield {
+                "dispatches": int(m[1]), "guest_vblanks": int(m[2]), "pc": "0x" + m[3],
+                "module": m[4], "offset": "0x" + m[5], "ra": "0x" + m[6],
+                "thread": int(m[7]), "reason": m[8], "budget": int(m[9]), "cycles": int(m[10]),
+                "next_event": None if m[11] == "-1" else {"id": int(m[11]), "due_in": int(m[12])},
+                "switches": int(w[2]), "waits": int(w[3]), "blocked": int(w[4]),
+                "signals": int(w[5]), "wakes": int(w[6]), "polls": int(w[7]), "misses": int(w[8]),
+                "last_block": None if int(w[4]) == 0 else {
+                    "thread": int(w[9]), "semaphore": int(w[10]), "ra": "0x" + w[11]},
+                "last_wake": None if int(w[6]) == 0 else {
+                    "thread": int(w[12]), "semaphore": int(w[13]), "ra": "0x" + w[14]},
+            }
+
+
+def draw_samples(lines):
+    pattern = re.compile(
+        r"gs_sample copy=(\d+) draws=(\d+) textured=(\d+) last_type=(\d+) target=(\d+) "
+        r"target_psm=(\d+) mask=([0-9A-F]{8}) circuit=([12]) display=(\d+) display_psm=(\d+)")
+    for line in lines:
+        if m := pattern.fullmatch(line):
+            yield {
+                "copy": int(m[1]), "draws": int(m[2]), "textured": int(m[3]),
+                "last_draw": None if int(m[2]) == 0 else {
+                    "type": int(m[4]), "page": int(m[5]), "format": int(m[6]), "mask": "0x" + m[7]},
+                "display": {"circuit": int(m[8]), "page": int(m[9]), "format": int(m[10])},
+            }
+
+
+def activity_samples(lines):
+    """Keep cumulative I/O independent of dispatch frequency and any older, discarded records."""
+    io = re.compile(
+        r"activity frame=(\d+) dispatch=(\d+) loads=(\d+) code_bytes=(\d+) reads=(\d+) "
+        r"disc_bytes=(\d+) short=(\d+) last_offset=(\d+)")
+    thread = re.compile(
+        r"ee_thread frame=(\d+) id=(\d+) entries=(\d+) pc=([0-9A-F]{8}) status=(\d+) "
+        r"wait=(\d+) object=(-?\d+)")
+    states = {1: "running", 2: "ready", 4: "waiting", 8: "suspended", 12: "waiting_suspended", 16: "dormant"}
+    waits = {0: None, 1: "sleep", 2: "semaphore", 3: "pacing"}
+    sample = None
+    for line in lines:
+        if m := io.fullmatch(line):
+            if sample is not None:
+                yield sample
+            sample = dict(zip(("guest_vblanks", "dispatches", "overlay_loads", "overlay_bytes",
+                               "disc_reads", "disc_bytes", "short_reads", "last_offset"), map(int, m.groups())))
+            if sample["disc_reads"] == 0:
+                sample["last_offset"] = None
+            sample["threads"] = []
+        elif sample is not None and (m := thread.fullmatch(line)) and int(m[1]) == sample["guest_vblanks"]:
+            sample["threads"].append({
+                "id": int(m[2]), "entries": int(m[3]), "pc": "0x" + m[4],
+                "state": states.get(int(m[5]), "unknown"), "wait": waits.get(int(m[6]), "unknown"),
+                "object": int(m[7]) if int(m[6]) in (2, 3) else None,
+            })
+    if sample is not None:
+        yield sample
 
 
 def trace_summary(trace: bytes):
@@ -329,6 +409,9 @@ def trace_summary(trace: bytes):
     display = next((m for line in reversed(lines)
                     if (m := re.fullmatch(r"display_sample copy=(\d+) primitives=(\d+) rgb=([0-9A-F]{6})", line))), None)
     return {
+        "activity_samples": list(activity_samples(lines)),
+        "execution_windows": list(execution_windows(lines)),
+        "draw_samples": list(draw_samples(lines)),
         "runner_boot_observed": "boot_complete" in lines,
         "vector_call_masks_passed": "vector_call_masks_passed" in lines,
         "static_dispatch_observed": any(line.startswith("ee_static_dispatch_pc_") for line in lines),
@@ -391,6 +474,59 @@ def latest_trace(entries, read):
     if not choices:
         raise ValueError("No completed run trace on the selected card")
     return max(choices)
+
+
+def compare_loads(before: Path, after: Path):
+    """Compare cumulative overlay traffic only at matching guest checkpoints."""
+    def load(folder):
+        staged = json.loads((folder / "staged.json").read_text(encoding="utf-8"))
+        observations = json.loads((folder / "observations.json").read_text(encoding="utf-8"))
+        trace = (folder / "runtrace.log").read_bytes()
+        if not isinstance(observations, dict) or observations.get("trace_sha256") != hashlib.sha256(trace).hexdigest():
+            raise ValueError(f"Trace does not match exported observations in {folder}")
+        if not isinstance(staged, dict):
+            raise ValueError(f"Invalid staged manifest in {folder}")
+        hashes = [staged.get(k) for k in ("GAME.ISO", "GAME.ELF", "BOOT.TXT", "BOOT.DOL", "OVERLAYS.IDX")]
+        hashes.insert(4, observations.get("overlay_layout"))
+        if any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h) for h in hashes):
+            raise ValueError(f"Missing or invalid build identity in {folder}")
+        by_frame = {}
+        for point in activity_samples(trace.decode("utf-8", "replace").splitlines()):
+            frame = point["guest_vblanks"]
+            if frame in by_frame:
+                raise ValueError(f"Repeated activity checkpoint in {folder}")
+            by_frame[frame] = point
+        return hashes, by_frame
+
+    a, left = load(before)
+    b, right = load(after)
+    if a[:-1] != b[:-1]:
+        raise ValueError("Comparison requires matching disc, boot inputs, Wii executable and unit grouping")
+    if a[-1] == b[-1]:
+        raise ValueError("Both exports use the same overlay index")
+    fields = ("dispatches", "disc_reads", "disc_bytes", "short_reads", "last_offset")
+    matches = []
+    shared = sorted(left.keys() & right.keys())
+    if not shared:
+        raise ValueError("No shared vertical blank in the retained activity checkpoints")
+    for frame in shared:
+        x, y = left[frame], right[frame]
+        if any(x[k] != y[k] for k in fields) or x["short_reads"]:
+            continue
+        matches.append({
+            "guest_vblanks": frame, "dispatches": x["dispatches"], "disc_bytes": x["disc_bytes"],
+            "before_loads": x["overlay_loads"], "after_loads": y["overlay_loads"],
+            "before_bytes": x["overlay_bytes"], "after_bytes": y["overlay_bytes"],
+        })
+    if not matches:
+        frame = shared[-1]
+        x, y = left[frame], right[frame]
+        differences = [f"{key} {x[key]} vs {y[key]}" for key in fields if x[key] != y[key]]
+        if not differences:
+            differences.append(f"short reads in both runs ({x['short_reads']})")
+        raise ValueError(f"No matching activity checkpoint. Last shared vertical blank {frame}, "
+                         + ", ".join(differences))
+    return {"before_index": a[-1], "after_index": b[-1], "checkpoints": matches}
 
 
 def inspect(folder: Path, output: Path | None, summary_only=False):
@@ -459,7 +595,7 @@ def inspect(folder: Path, output: Path | None, summary_only=False):
             manifest = json.loads((folder / "staged.json").read_text(encoding="utf-8"))
             if hashlib.sha256(index).hexdigest() != manifest["OVERLAYS.IDX"]:
                 raise ValueError("Overlay index differs from the staged package")
-            observations["overlay_layout"] = index_layout(index)
+            observations["overlay_layout"], observations["overlay_memory_bytes"] = index_dimensions(index)
         summary = json.dumps(observations, indent=2)
         if output:
             output.mkdir(parents=True, exist_ok=False)
@@ -519,13 +655,19 @@ def main():
     show.add_argument("folder", type=Path)
     show.add_argument("--output", type=Path)
     show.add_argument("--summary", action="store_true", help="summarize the retained trace instead of printing it in full")
+    compare = commands.add_parser("compare-loads", help="compare overlay reads in two private probe exports")
+    compare.add_argument("folder", type=Path, help="earlier export")
+    compare.add_argument("after", type=Path, help="later export")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]
     try:
-        if any(p and p.resolve().is_relative_to(repo) for p in (args.folder, getattr(args, "output", None))):
+        if any(p and p.resolve().is_relative_to(repo) for p in
+               (args.folder, getattr(args, "output", None), getattr(args, "after", None))):
             raise ValueError("Keep probe directories and recordings outside the source checkout")
         if args.command == "init":
             initialize(args.folder, args.iso)
+        elif args.command == "compare-loads":
+            print(json.dumps(compare_loads(args.folder, args.after), indent=2))
         else:
             lock = args.folder / ".probe-in-use"
             lock.touch(exist_ok=False)

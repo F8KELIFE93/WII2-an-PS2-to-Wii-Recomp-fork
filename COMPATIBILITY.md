@@ -2,7 +2,7 @@
 
 ## Shadow of the Colossus, US release (SCUS-97472)
 
-**Experimental native diagnostic only.** Tested on 2026-12-16 from an authorized local ISO. The reference system was Dolphin running the generated Wii DOL, with a private FAT32 image, original disc copy, generated PPC code and isolated settings. No retail hardware test has been performed.
+**Experimental native diagnostic only.** Tested on 2026-12-16 and 2026-12-17 from an authorized local ISO. The reference system was Dolphin running the generated Wii DOL, with a private FAT32 image, original disc copy, generated PPC code and isolated settings. No retail hardware test has been performed.
 
 | Stage | Evidence |
 | --- | --- |
@@ -56,3 +56,50 @@ On 2026-12-16 a clean public clone of [fd678a4](https://github.com/Haisom/PS2-to
 The plan combined five unit boundaries, leaving 148 code blocks for 153 entry points in 42 banks. DOL `89940896258e975544ae1c7b5d8762354c61036f652e98afc76a88c3f88172cd` and index `3213d1ba6c259e8e9a76e6035cbd12843a91eeb2006ebe327c205d10a3053d04` ran for 300 seconds in Dolphin as a Wii target. The runner checked all 16 destination masks for a vector argument and return across two compiled objects. It saved a complete checkpoint and reported a restored native caller.
 
 The last sample recorded 4,416,013 dispatches at 0x001CB0D8, 135 guest vertical blanks, 132 framebuffer copies, 1,044,791 block switches and 2,741 reads. Copy 128 reported 130 primitives and a gray first pixel. No nonuniform source image or explicit stop was captured. There is still no verified game picture, gameplay loop, audio, save support or control mapping. The compiler's vector ABI warning remains relevant beyond the tested cases.
+
+### Scheduler and display diagnostics
+
+Run 23 used DOL `41c126551d65427382aaac710fceaf7dc7bac9c23bbeafc477d1392f2cf66ca3` and index `ca7405b17fe712ee6a7025435c4caf7fd8538ce41e5d11fa0f68db8e9a15d53e`. A 540-second Wii-target test with 148 native blocks in 43 banks reached 246 guest vertical blanks, 243 copies, 11,684,438 dispatches, 2,583,211 block switches and 6,096 reads. The vector check passed. The retained trace contained no explicit stop or nonuniform picture.
+
+The dispatch burst subsided around guest vertical blank 180. The last complete window there recorded 54,610 thread switches, 10,922 blocking waits and 10,922 wakes, with no semaphore polls. The last blocking thread was 11 and the last signaling thread that woke a waiter was 6, both on semaphore 13. By vertical blank 246 the count had advanced by only 19,119 more dispatches. The 11 retained graphics samples from copies 162 through 242 each recorded one untextured sprite, an unmasked write target and a matching active display at page 0 in pixel format 1. Copy 240 had a gray first pixel. These observations leave the cause of the solid picture unresolved.
+
+Run 24 used DOL `4f867295d6a76a41835f4a84d1a689f75540af1b9ff7fe890bac9fcd9e7ca241` and index `f6f0ea238cf924c84e8e2102c8d29e2e78c1a40ea199fb079ef39a493af10c7b`. The resident loader now caches validated unit metadata. All 148 block placements and sizes matched run 23. The 540-second test reached 287 guest vertical blanks, 284 copies, 11,687,267 dispatches, 2,711,798 block switches and 7,693 reads. The vector check passed. All 14 retained graphics samples had one untextured sprite and matching page zero. Copy 272 had a gray first pixel. No nonuniform picture or explicit stop was captured. Host load varied between runs. These observations cannot establish a gameplay speedup.
+
+Run 25 used the same resident DOL with a 45-bank layout using run 23 observations. Index `54eb6d0380368b9412d37c6b88a451aa4c147f1b86dd76db31eff9db99d4a084` passed host checks for all 148 files, 153 entries and bank bounds in 17 MiB. With the same profile, the planner's estimated conflict weight fell from 6,424 to 5,015 compared with frequency-first placement. The 540-second Wii-target test reached 195 guest vertical blanks, 192 framebuffer copies, 11,680,334 dispatches, 2,421,748 block switches and 3,352 reads. The vector check passed and the trace recorded restoration of an evicted caller. Copy 192 had a gray first pixel and no nonuniform picture or explicit stop was captured. Runs 24 and 25 reached different guest intervals, so the read totals cannot establish a speedup.
+
+### Native code traffic and disc activity
+
+Runs 26 and 27 used diagnostic DOL `082e8f58588028727d86947119eebe2ce1d6eb45876bc965eab41d94201d2a7c` with the same 148 blocks. The new counters sample every 16 guest vertical blanks.
+
+| Run | Banks | Seconds | Guest vertical blanks | Copies | Dispatches | Overlay reads | Index SHA-256 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 26 | 45 | 900 | 272 | 269 | 11,686,178 | 5,970 | `5065c76a317273e4cdf9e760024410762663a1f261f88e96ce21cb35fc8638a1` |
+| 27 | 43 | 780 | 357 | 354 | 11,692,530 | 10,390 | `967ea09d8f88074cf9dcea2f98286318b6f419fc4d198e377e8afb6a91e24167` |
+
+From vertical blanks 208 to 272, run 26 averaged 34 native code loads and 18,313,452 bytes per vertical blank. Run 27 averaged 39 loads and 19,145,520 bytes from 272 to 352. In each window the disc counters stayed at 197 reads and 10,651,873 bytes with zero short reads. The main thread slept while threads 5, 6, 8, 9 and 10 continued to run. Both passed the vector check. Neither trace contained a nonuniform source picture or an explicit stop. At the only common retained checkpoint, vertical blank 272, the dispatch totals differed by 17. The strict comparison rejected the pair. These figures describe separate intervals and do not establish a speedup.
+
+### EE translation granularity
+
+On 2026-12-17 the default 16 KiB output matched all 168 generated files from a rebuild of the preceding source at `a086b1c`. An older saved translator omitted optional diagnostic hooks in 166 units. Removing only those hooks from the comparison accounted for every difference. The smaller units preserved all entry addresses in the larger units. An offline check matched the entry arrays to the emitted dispatch cases and resolved the direct call targets at all three sizes.
+
+| PS2 address span | Units including resident code | Entry addresses | Direct calls checked |
+| --- | ---: | ---: | ---: |
+| 16 KiB | 166 | 127,568 | 19,994 |
+| 8 KiB | 329 | 127,914 | 20,909 |
+| 4 KiB | 656 | 128,512 | 22,068 |
+
+The 4 KiB translation compiled to 657 PowerPC objects totaling 107,712,372 bytes with devkitPPC GCC 16.2.0. All 1,051 warnings concerned the vector calling convention. The overlay plan contains 606 separately loadable units. The 8 KiB translation has only source checks.
+
+### 4 KiB Wii diagnostics
+
+Run 28 used DOL `d7787a81eb1c0b79b15171c88c654caf9d22a16431571fd774d42303a1b01a92` and index `1746108fbd855418da321aa568837cff5d34ac157d5ae37667c9de007a38cc7d`. The 606 linked blocks totaled 75,435,176 file bytes. All payloads, entry offsets and bank extents passed host checks. Static calls guided placement across 129 banks in the 17 MiB reservation.
+
+The 480-second test reached 232 guest vertical blanks, 229 framebuffer copies, 11,683,857 dispatches and 19,883 overlay reads. The vector check passed and the trace retained every expected I/O checkpoint from 16 to 224. At 224 it recorded 198 disc reads, 10,684,641 bytes, zero short reads and a gray first pixel. The profile covered 232 blocks and did not report truncation. No nonuniform picture or explicit stop appeared. The disc and dispatch totals differ from the 16 KiB runs. Do not infer equivalent execution or a speedup across unit sizes.
+
+Run 29 used the same DOL and unit grouping with index `999adcd644f169ddbe5aba6091e468a90a0c7a335bf9a94f95a2594a59c4aa8d`. This 154-bank placement used the run 28 reuse profile with the original size allowance. It reached 332 guest vertical blanks, 327 copies, 11,690,745 dispatches and 247 overlay reads in 480 seconds. The vector check passed. Copy 320 had a gray first pixel. No nonuniform picture or stop was recorded.
+
+The comparison matched 11 checkpoints from vertical blank 16 through 176, including disc counters and dispatch counts. At 176, after 10,785,245 dispatches and 155 disc reads, placement reduced cumulative code loads from 12,700 to 212 (98.3%) and code bytes read from 746,596,168 to 17,632,200 (97.6%). Later samples diverged. The count stayed at 247 in run 29 from vertical blank 208 through 320. This measures code traffic in the diagnostic. It does not establish a frame rate or gameplay speedup.
+
+Run 30 used the same DOL and run 28 profile, this time including all 606 linked sizes. The 209 banks in index `83454ab7622be6379886c8c07b1b6ec1486ea94275eda7df2617c936d5855bfa` fit in 17 MiB. All 20 checkpoints matched run 29 through vertical blank 320. Cumulative traffic fell from 247 loads and 22,348,544 bytes to 232 loads and 19,409,496 bytes. All 232 distinct blocks in the retained reuse profile had been loaded exactly once. Over 480 seconds the test reached 332 guest vertical blanks, 327 copies and 11,690,751 dispatches. The vector check passed. The picture remained uniform with no explicit stop reported.
+
+Run 31 grouped three closely coupled units using the run 29 profile and a threshold of 5,000,000 reuses. The resident sources and DOL were unchanged. Index `b8346b88fe71f2e5758f2a5c4667f867beccf58d92c1b226bfa55e9ba057e319` placed 606 entries in 604 blocks and 152 banks using the grouping hint. The 480-second run reached 361 guest vertical blanks, 356 framebuffer copies, 11,693,074 dispatches and 245 overlay reads. The vector check passed. All 20 retained draw samples showed a single untextured sprite. From vertical blank 208 through 352 the main thread was sleeping at each retained sample. The trace contained no explicit stop or nonuniform image. Different grouping prevents a direct placement comparison with runs 28–30.

@@ -748,6 +748,55 @@ def _is_wii_powerpc_object(path: Path) -> bool:
     )
 
 
+def verify_ee_units(generated: Path, kib: int) -> dict[str, int]:
+    """Check generated resident and XFF dispatch tables before the lengthy PPC compilation."""
+    table = (generated / "table.cpp").read_text(encoding="utf-8")
+    rows = re.findall(r"\{0x([\da-fA-F]+)u,\s*(\d+)u,\s*&(\w*unit_[\da-fA-F]+),\s*(\w+)\}", table)
+    sizes = {int(size) for _, size, _, _ in rows}
+    if sizes != {kib * 1024}:
+        raise DiscError(f"Generated EE unit sizes {sorted(sizes)} do not match {kib} KiB")
+    names = {name for _, _, name, _ in rows}
+    if len(names) != len(rows) or names != {p.stem for p in generated.glob("*unit_*.cpp")}:
+        raise DiscError("Generated EE translation table and unit sources do not match")
+
+    # A unit split introduces new entries wherever control crosses a boundary.
+    # Check the generator's dense ID table against its actual dispatch cases,
+    # including destinations in units that appear later in table.cpp.
+    valid = {}
+    calls = []
+    origins = set()
+    for addr, _, name, array in rows:
+        base = int(addr, 16)
+        origin = (name.rsplit("unit_", 1)[0], base)
+        if base % (kib * 1024) or origin in origins:
+            raise DiscError(f"Overlapping or misaligned EE unit {name}")
+        origins.add(origin)
+        source = (generated / (name + ".cpp")).read_text(encoding="utf-8")
+        dense = re.search(r"const std::uint16_t " + re.escape(array) + r"\[(\d+)\] = \{([^}]+)\};", source)
+        if not dense or int(dense[1]) != kib * 256:
+            raise DiscError(f"Missing or invalid EE entry array for {name}")
+        values = dense[2].strip().rstrip(",").split(",")
+        if len(values) != kib * 256 or not all(v.strip().isdecimal() for v in values):
+            raise DiscError(f"Malformed EE entry array for {name}")
+        cases = re.findall(r"case (\d+)u: goto L_([0-9a-fA-F]{8});", source)
+        targets = {int(i): int(pc, 16) for i, pc in cases}
+        used = set()
+        for n, entry in enumerate(map(int, values)):
+            if not entry:
+                continue
+            if entry > 65535 or targets.get(entry) != base + n * 4:
+                raise DiscError(f"EE entry {entry} in {name} does not dispatch to its declared address")
+            used.add(entry)
+        if len(used) != len(cases):
+            raise DiscError(f"Unmatched EE dispatch cases in {name}")
+        valid[name] = used
+        calls.extend(re.findall(r"\b(\w*unit_[0-9a-fA-F]+)\(c, (\d+)u,", source))
+    for target, entry in calls:
+        if target not in valid or int(entry) not in valid[target]:
+            raise DiscError(f"Generated EE direct call has no target in {target} at entry {entry}")
+    return {"units": len(valid), "entries": sum(map(len, valid.values())), "direct_calls": len(calls)}
+
+
 def translate_game_command(args: argparse.Namespace) -> int:
     """Run ps2-native-recomp's offline ELF plus XFF module translator."""
     elf_path = args.elf.resolve()
@@ -789,6 +838,8 @@ def translate_game_command(args: argparse.Namespace) -> int:
     command = [str(recompiler), str(elf_path)]
     if modules is not None:
         command.extend(["--modules", str(modules)])
+    if args.ee_unit_kib != 16:
+        command.extend(["--ee-unit-kib", str(args.ee_unit_kib)])
     command.extend(["--out", str(generated), "--stats"])
     print(msg("Stage 1/1: translating the PS2 ELF and discovered runtime modules"))
     environment = os.environ.copy()
@@ -808,10 +859,13 @@ def translate_game_command(args: argparse.Namespace) -> int:
     cpp_files = sorted(path.relative_to(output).as_posix() for path in generated.rglob("*.cpp"))
     if not cpp_files or not (generated / "units.hpp").is_file() or not (generated / "table.cpp").is_file():
         raise DiscError(f"eerecomp completed without a complete generated C++ unit set under {generated}")
+    dispatch = verify_ee_units(generated, args.ee_unit_kib)
 
     report = {
         "format_version": 1,
         "engine": "ps2-native-recomp/eerecomp",
+        "ee_unit_kib": args.ee_unit_kib,
+        "ee_dispatch": dispatch,
         "source_elf": elf_path.name,
         "source_sha256": _sha256_file(elf_path),
         "source_bytes": source_bytes,
@@ -1475,7 +1529,7 @@ def overlay_layout_hash(layout):
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
 
 
-def overlay_observations(units_by_chunk, profiles):
+def overlay_observations(units_by_chunk, profiles, linked_sizes=None):
     layout = {key: [unit["id"] for unit in units_by_chunk[key]] for key in sorted(units_by_chunk)}
     keys = list(layout)
     weights = {}
@@ -1487,6 +1541,14 @@ def overlay_observations(units_by_chunk, profiles):
             raise DiscError(f"Cannot read overlay profile {profile}: {exc}") from exc
         if not isinstance(report, dict) or report.get("overlay_layout") != overlay_layout_hash(layout):
             raise DiscError(f"Profile {profile} does not match the overlay plan")
+        if "overlay_memory_bytes" in report:
+            sizes = report["overlay_memory_bytes"]
+            if (not isinstance(sizes, list) or len(sizes) != len(keys)
+                    or any(type(n) is not int or not 0 < n <= 0xffffffff for n in sizes)):
+                raise DiscError(f"Invalid linked overlay sizes in {profile}")
+            if linked_sizes is not None:
+                for key, size in zip(keys, sizes):
+                    linked_sizes[key] = max(size, linked_sizes.get(key, 0))
         samples = report.get("overlay_load_samples")
         reuse = report.get("overlay_reuse_pairs", [])
         if not isinstance(reuse, list):
@@ -1593,13 +1655,13 @@ def assign_overlay_banks(chunks, edges, slot_bytes: int, plan_bytes: int, observ
     return stride, placement
 
 
-def overlay_bank_layout(chunks, edges, capacity, plan_bytes, observed, conflicts):
+def overlay_bank_layout(chunks, edges, capacity, plan_bytes, observed, conflicts, linked_sizes=None):
     """Try unequal banks only when they improve measured conflict weight."""
     stride, fixed = assign_overlay_banks(chunks, edges, capacity, plan_bytes, observed, conflicts)
     best = ([stride] * (1 + max(fixed.values())), fixed)
 
-    def penalty(layout):
-        return sum(weight for key, peers in conflicts.items() for peer, weight in peers.items()
+    def penalty(layout, costs=conflicts):
+        return sum(weight for key, peers in costs.items() for peer, weight in peers.items()
                    if key < peer and layout[key] == layout[peer])
 
     lowest = penalty(fixed)
@@ -1608,7 +1670,7 @@ def overlay_bank_layout(chunks, edges, capacity, plan_bytes, observed, conflicts
     graph = overlay_graph(chunks, edges)
     order = sorted(chunks, key=lambda k: (-sum(conflicts.get(k, {}).values()), -observed.get(k, 0),
                                           -sum(graph[k].values()), k))
-    required = {}
+    required, measured = {}, {}
     for key, units in chunks.items():
         sizes = [unit.get("estimated_overlay_bytes") for unit in units]
         if not all(type(size) is int and size > 0 for size in sizes):
@@ -1616,15 +1678,52 @@ def overlay_bank_layout(chunks, edges, capacity, plan_bytes, observed, conflicts
         # Leave 32 KiB per block for linker stubs and alignment. The actual
         # linked extent, including BSS, is checked against the chosen bank.
         required[key] = (sum(sizes) + 32768 + 4095) & ~4095
+        if linked_sizes and key in linked_sizes:
+            # A prior link includes branch stubs and alignment. Allow room for
+            # address changes. The new ELF must still fit before packaging.
+            measured[key] = (max(sum(sizes), linked_sizes[key]) + 1024 + 255) & ~255
 
+    # Keep the original frequency-first placement as the baseline. A second
+    # pass prioritizes conflicts avoided per byte reserved. It must improve
+    # conflict weight without increasing the size-weighted score. Neither
+    # score predicts actual reads, which depend on the exact access order.
+    for candidate in _pack_overlay_banks(order, required, graph, capacity, conflicts):
+        score = penalty(candidate[1])
+        if score < lowest:
+            lowest, best = score, candidate
+            if not score:
+                return best
+
+    for widths in (required, measured):
+        if len(widths) != len(chunks):
+            continue
+        weighted = {k: {peer: count * (widths[k] + widths[peer]) for peer, count in peers.items()}
+                    for k, peers in conflicts.items()}
+        density = sorted(order, key=lambda k: -(sum(weighted.get(k, {}).values()) * capacity // widths[k]))
+        passes = [(density, weighted)]
+        if widths is measured:
+            passes.insert(0, (order, conflicts))
+        for priority, costs in passes:
+            limit = penalty(best[1], weighted)
+            for candidate in _pack_overlay_banks(priority, widths, graph, capacity, costs):
+                score = penalty(candidate[1])
+                if score < lowest and penalty(candidate[1], weighted) <= limit:
+                    lowest, best = score, candidate
+                    if not score:
+                        return best
+    return best
+
+
+def _pack_overlay_banks(order, required, graph, capacity, conflicts):
+    """Yield a complete placement after each pass, keeping empty banks reusable."""
     # Reserve space for the largest block before smaller hot blocks consume
     # the entire budget. Otherwise a late large block can force the equal-
     # sized fallback even though it can share a bank with cold code.
     largest = max(order, key=required.get)
-    order.remove(largest)
-    order.insert(0, largest)
+    order = [largest, *(key for key in order if key != largest)]
     widths, members, layout = [], [], {}
     for _ in range(6):
+        previous = layout.copy()
         for key in order:
             if key in layout:
                 old = layout.pop(key)
@@ -1643,7 +1742,7 @@ def overlay_bank_layout(chunks, edges, capacity, plan_bytes, observed, conflicts
                         max(0, required[key] - width), i)
                        for i, width in enumerate([*widths, 0]) if required[key] <= width + free]
             if not choices:
-                return best
+                return
             dest = min(choices)[-1]
             if dest == len(widths):
                 widths.append(0)
@@ -1651,15 +1750,11 @@ def overlay_bank_layout(chunks, edges, capacity, plan_bytes, observed, conflicts
             members[dest].add(key)
             widths[dest] = max(widths[dest], required[key])
             layout[key] = dest
-        score = penalty(layout)
-        if score < lowest:
-            occupied = [i for i, width in enumerate(widths) if width]
-            index = {bank: i for i, bank in enumerate(occupied)}
-            best = ([widths[i] for i in occupied], {k: index[i] for k, i in layout.items()})
-            lowest = score
-            if not lowest:
-                break
-    return best
+        if layout == previous:
+            break
+        occupied = [i for i, width in enumerate(widths) if width]
+        index = {bank: i for i, bank in enumerate(occupied)}
+        yield [widths[i] for i in occupied], {k: index[i] for k, i in layout.items()}
 
 
 def build_overlays_command(args: argparse.Namespace) -> int:
@@ -1697,14 +1792,15 @@ def build_overlays_command(args: argparse.Namespace) -> int:
             raise DiscError(f"Overlay plan chunk {key} has no units")
         units_by_chunk[key] = units
 
-    observed, evictions = overlay_observations(units_by_chunk, args.profile)
+    linked_sizes = {}
+    observed, evictions = overlay_observations(units_by_chunk, args.profile, linked_sizes)
     edges = plan.get("cross_chunk_call_edges", {})
     # Smaller blocks make a single worst-case size especially wasteful.
     # For a fresh split plan use static calls until a matching run is available.
     static_only = not evictions and plan.get("units_per_chunk") is not None
     costs = overlay_graph(units_by_chunk, edges) if static_only else evictions
     widths, banks = overlay_bank_layout(units_by_chunk, edges, args.slot_bytes,
-                                        plan.get("slot_bytes", args.slot_bytes), observed, costs)
+                                        plan.get("slot_bytes", args.slot_bytes), observed, costs, linked_sizes)
     offsets = []
     cursor = 0
     for width in widths:
@@ -1856,6 +1952,7 @@ def build_overlays_command(args: argparse.Namespace) -> int:
         "placement_basis": "static_calls" if static_only or not observed else "observed_accesses",
         "bank_count": len(set(banks.values())),
         "profiled_chunks": len(observed),
+        "profiled_memory_sizes": len(linked_sizes),
         "profiled_conflict_weight": sum(sum(peers.values()) for peers in evictions.values()) // 2,
         "remaining_conflict_weight": sum(count for key, peers in evictions.items()
                                             for peer, count in peers.items() if banks[key] == banks[peer]) // 2,
@@ -1908,6 +2005,8 @@ def make_parser() -> argparse.ArgumentParser:
     diagnostic.add_argument("--jobs", type=int, default=4, help=msg("parallel compiler jobs (1 to 32)"))
     diagnostic.add_argument("--slot-bytes", type=int, default=2 << 20, help=msg("planning size for each code block"))
     diagnostic.add_argument("--units-per-chunk", type=int, help=msg("limit the number of compiled units per block"))
+    diagnostic.add_argument("--ee-unit-kib", type=int, choices=(4, 8, 16), default=16,
+                            help=msg("PS2 code per translated unit in KiB (default 16)"))
     diagnostic.set_defaults(func=build_diagnostic_command)
 
     inspect = subparsers.add_parser("inspect", help=msg("validate the PS2 boot ELF and report Wii readiness"))
@@ -1946,6 +2045,8 @@ def make_parser() -> argparse.ArgumentParser:
     translate_game.add_argument("--recompiler", type=Path, required=True, help=msg("path to the built eerecomp executable"))
     translate_game.add_argument("--runtime-bin", type=Path, help=msg("directory containing eerecomp's runtime DLL dependencies"))
     translate_game.add_argument("--modules", type=Path, help=msg("directory of extracted runtime module candidates"))
+    translate_game.add_argument("--ee-unit-kib", type=int, choices=(4, 8, 16), default=16,
+                                help=msg("PS2 code per translated unit in KiB (default 16)"))
     translate_game.add_argument("--output", "-o", type=Path, required=True, help=msg("new output directory (must not exist)"))
     translate_game.set_defaults(func=translate_game_command)
 

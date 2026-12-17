@@ -141,7 +141,7 @@ std::map<std::uint32_t, Toggle> read_toggles(const std::string &path) {
 }
 
 int usage() {
-    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--modules dir] [--overlays dir] [--programs dir] [--probes file] [--toggles file] [--out dir] [--stats]\n");
+    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--modules dir] [--overlays dir] [--programs dir] [--probes file] [--toggles file] [--ee-unit-kib 4|8|16] [--out dir] [--stats]\n");
     std::fprintf(stderr, "       eerecomp --live-image <captured.bin> --base <hex> --stamp <hex> --out <dir> [--entry <hex>]... [--expect-name <base_crc>] [--dense-checks]\n");
     return 2;
 }
@@ -220,6 +220,7 @@ int main(int argc, char **argv) {
         }
     }
     std::string elf_path = argv[1], entries_path, out, probes_path, toggles_path, modules_dir, overlays_dir, programs_dir;
+    CodegenOptions options;
     bool stats = false;
     for (int i = 2; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -231,6 +232,13 @@ int main(int argc, char **argv) {
         else if (arg == "--modules" && i + 1 < argc) modules_dir = argv[++i];
         else if (arg == "--overlays" && i + 1 < argc) overlays_dir = argv[++i];
         else if (arg == "--programs" && i + 1 < argc) programs_dir = argv[++i];
+        else if (arg == "--ee-unit-kib" && i + 1 < argc) {
+            const std::string kib = argv[++i];
+            if (kib == "4") options.unit_bits = 12;
+            else if (kib == "8") options.unit_bits = 13;
+            else if (kib == "16") options.unit_bits = 14;
+            else return usage();
+        }
         else return usage();
     }
 
@@ -392,7 +400,6 @@ int main(int argc, char **argv) {
         }
 
         if (!out.empty()) {
-            CodegenOptions options;
             options.output = out;
             if (!probes_path.empty())
                 for (std::uint32_t a : read_entries(probes_path).main) options.probes.insert(a);

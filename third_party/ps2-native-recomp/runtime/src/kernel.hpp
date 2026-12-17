@@ -31,6 +31,10 @@ bool interruptible();
 // EI, MTC0 to Status and a program's D_STAT acknowledge (hw.cpp) use it; it does nothing inside a handler or with interrupts off.
 void take_pending(Cpu &c);
 int current_thread();
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+void trace_waits(std::uint32_t dispatches);
+void trace_scheduled(std::uint32_t frame);
+#endif
 void on_vblank_start();
 void on_hblank();
 void wake_idle();

@@ -17,10 +17,14 @@
 #include "ps2/crash.hpp"
 #if defined(PS2WII_WII)
 #include "ps2wii/thread_local.hpp"
+#if defined(PS2WII_BOOT_DIAGNOSTICS)
+#include "ps2wii/activity.hpp"
+#endif
 #endif
 #include "ps2/disc.hpp"
 #include "ps2/ee_live.hpp"
 #include "kernel.hpp"
+#include "dispatch_cache.hpp"
 #include "load_stats.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
@@ -151,6 +155,29 @@ std::uint64_t next_event_time() {
     for (const Event &e : g_events) t = std::min(t, e.at);
     return t;
 }
+
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+void trace_execution(const Cpu &c, std::uint32_t dispatches) {
+    const auto pc = c.pc & ~kUnwind;
+    std::uint32_t base = 0;
+    const char *module = diagnostic_module(pc, base);
+    const auto next = std::min_element(g_events.begin(), g_events.end(),
+        [](const Event &a, const Event &b) { return a.at < b.at; });
+    const auto t = now();
+    const bool scheduled = next != g_events.end();
+    const char *reason = pc == kIdle ? "idle" : pc == kHandlerReturn ? "handler" :
+        (c.pc & kUnwind) ? "unwind" : c.budget <= 0 ? "budget" :
+        kernel::must_unwind() ? "pending" : "return";
+    char line[256];
+    std::snprintf(line, sizeof line,
+        "ee_sample dispatch=%u frame=%u pc=%08X module=%.24s offset=%08X ra=%08X thread=%d reason=%s budget=%d time=%llu next=%d due_in=%llu",
+        dispatches, static_cast<unsigned>(g_frames), pc, module, pc - base, c.r[31].w[0],
+        kernel::current_thread(), reason, c.budget, static_cast<unsigned long long>(t),
+        scheduled ? next->id : -1, static_cast<unsigned long long>(scheduled && next->at > t ? next->at - t : 0));
+    ps2wii_trace_stage(line);
+    kernel::trace_waits(dispatches);
+}
+#endif
 
 void run_due_events() {
     sync_iop();
@@ -357,6 +384,13 @@ void vblank() {
 #if defined(PS2WII_WII)
     ps2wii_guest_progress(static_cast<std::uint32_t>(g_frames), g_cpu.pc,
                           g_dispatch_heartbeat.load(std::memory_order_relaxed));
+#if defined(PS2WII_BOOT_DIAGNOSTICS)
+    if ((g_frames & 15u) == 0) {
+        const auto frame = static_cast<std::uint32_t>(g_frames);
+        ps2wii::activity.report(frame, g_dispatch_heartbeat.load(std::memory_order_relaxed), ps2wii_trace_stage);
+        kernel::trace_scheduled(frame);
+    }
+#endif
 #endif
     crash::test_poll(crash::Thread::Game);
     // Offline EE cache preparation: capture only explicitly requested frames.
@@ -1424,6 +1458,8 @@ int run() {
             const std::uint32_t heartbeat = g_dispatch_heartbeat.fetch_add(1, std::memory_order_relaxed) + 1;
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
             ps2wii_guest_progress(static_cast<std::uint32_t>(g_frames), c.pc, heartbeat);
+            // A prime window avoids always hitting the same step of a short polling loop.
+            if (heartbeat % 131071u == 0) trace_execution(c, heartbeat);
             last_dispatch_frame = g_frames;
 #else
             if ((heartbeat & 0x3FFFu) == 0)

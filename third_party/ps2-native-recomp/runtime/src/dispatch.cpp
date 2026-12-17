@@ -318,6 +318,22 @@ std::string module_report(std::uint32_t pc) {
     return text + example;
 }
 
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+// Sampling must not discover or evict modules, or change the dispatch cache.
+const char *diagnostic_module(std::uint32_t pc, std::uint32_t &base) {
+    base = 0;
+    const UnitInfo *unit = unit_for(pc);
+    if (unit && unit->entries[(pc - unit->base) >> 2]) return "resident";
+    for (const auto &i : g_instances) {
+        if (pc - i.base >= i.module->size || !loaded_at(*i.module, i.base)) continue;
+        if (!module_entry(i, pc, unit)) continue;
+        base = i.base;
+        return i.module->name;
+    }
+    return "unknown";
+}
+#endif
+
 bool has_code(std::uint32_t pc) {
     const UnitInfo *u = unit_for(pc);
     if (u && u->entries[(pc - u->base) >> 2] != 0) return true;

@@ -27,6 +27,9 @@ A source translation or link does not pass a milestone that requires a running n
 - [x] Detect changed/uncompiled IOP code at runtime and capture a valid snapshot at 0x000256A0.
 - [x] Observe calls into several statically linked EE PPC AOT entries in a Wii-target run.
 - [x] Trace a loaded generated EE PPC unit returning through the native overlay loader.
+- [x] Check EE translation at 4, 8 and 16 KiB and verify generated direct calls and entry tables.
+- [x] Build and run the 4 KiB translation on the same Wii target and record memory traffic.
+- [ ] Check the cause of differences in disc and dispatch counters across EE translation sizes.
 - [ ] Cover dynamic EE, IOP, and VU code and report unsupported paths.
 - [ ] Compare translated behavior against repeatable instruction-level traces.
 
@@ -40,11 +43,19 @@ A source translation or link does not pass a milestone that requires a running n
 - [x] Replace unsupported libogc pthread-specific storage with a 32-slot LWP-handle ThreadLocal path; repeated thread lifetimes remain unverified.
 - [x] Trace the sustained semaphore wait and correct the destination of asynchronous FILEIO completions.
 - [x] Verify a display request and a 640×448 source copy to the Wii framebuffer.
+- [x] Trace scheduler activity and distinguish draw targets from displayed pages during the solid-color frames.
+- [x] Count code reloads, disc reads and scheduled threads at fixed guest vertical blank intervals. Reject comparisons when dispatch totals or disc activity differ.
+- [ ] Trace the main thread's sleep and wake requests and identify what work the active threads are waiting for during uniform frames.
+- [ ] Identify the first nonuniform picture or the next unsupported execution path after the burst of thread switches.
 - [ ] Confirm a recognizable game picture, then verify a representative gameplay loop.
 - [x] Verify a generated code overlay returned on the Wii target.
 - [x] Test eight independently reusable code banks inside the 17 MiB reservation, collecting traces of nested loads and bank reuse.
 - [x] Use a matching earlier trace to guide placement of blocks missed by static call analysis.
 - [x] Collect reuse across hits and restored callers. Check the linked extent of every block in a ten-bank layout and verify every entry offset before staging.
+- [x] Check cached native unit lookup across modules and colliding indices. Exercise it in a 43-bank Wii-target run.
+- [x] Verify the effect of profile-guided placement on 4 KiB native code loads at 11 matching checkpoints.
+- [x] Reuse measured sizes from a prior link. Check all 606 extents and verify a single load per observed block over the tested interval.
+- [ ] Measure actual reloads for the 45-bank layout at matching guest checkpoints.
 - [ ] Exercise inter-chunk calls and verify suspended callers resume after restoring their chunk.
 - [ ] Verify IOP module placement/order against live loading.
 - [ ] Complete kernel, DMA, timers, interrupts, memory-card, disc, SIF, and related services.

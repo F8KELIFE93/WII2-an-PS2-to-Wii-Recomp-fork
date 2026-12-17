@@ -1,4 +1,5 @@
 import json
+from itertools import combinations
 from pathlib import Path
 import struct
 import tempfile
@@ -10,6 +11,27 @@ from tools.wii_probe import index_layout
 
 
 class BankTests(unittest.TestCase):
+    def test_density_placement_respects_both_conflict_scores(self):
+        keys = [("m", i) for i in range(4)]
+
+        def place(capacity, pages, counts):
+            chunks = {k: [{"estimated_overlay_bytes": n * 65536 - 32768}] for k, n in zip(keys, pages)}
+            conflicts = {k: {} for k in keys}
+            for (a, b), weight in zip(combinations(keys, 2), counts):
+                conflicts[a][b] = conflicts[b][a] = weight
+            args = ({}, capacity * 65536, max(pages) * 65536, {}, conflicts)
+            widths, layout = overlay_bank_layout(chunks, *args)
+            self.assertEqual(overlay_bank_layout(dict(reversed(list(chunks.items()))), *args), (widths, layout))
+            self.assertLessEqual(sum(widths), capacity * 65536)
+            for k, n in zip(keys, pages):
+                self.assertGreaterEqual(widths[layout[k]], n * 65536)
+            return [(i, j) for i, j in combinations(range(4), 2) if layout[keys[i]] == layout[keys[j]]]
+
+        # Size-aware ordering halves both penalties from 4 and 28 to 2 and 14.
+        self.assertEqual(place(8, [3, 5, 3, 3], [1, 2, 5, 5, 2, 1]), [(0, 1), (2, 3)])
+        # Sharing 1 and 3 saves a conflict but increases the weighted cost from 6 to 7.
+        self.assertEqual(place(9, [1, 5, 2, 2], [5, 2, 5, 12, 1, 12]), [(0, 2)])
+
     def test_grouping_preserves_module_boundaries_and_size_limit(self):
         groups = {"a": [{"id": i, "estimated_overlay_bytes": 4} for i in range(3)],
                   "b": [{"id": 0, "estimated_overlay_bytes": 4}]}
@@ -42,6 +64,35 @@ class BankTests(unittest.TestCase):
         self.assertEqual(no_profile, [6 << 20, 6 << 20])
         reverse = dict(reversed(list(chunks.items())))
         self.assertEqual(overlay_bank_layout(reverse, {}, 12 << 20, 4 << 20, {}, conflicts), (sizes, banks))
+
+    def test_linked_sizes_reduce_padding_only_for_matching_profiles(self):
+        chunks = {("m", i): [{"id": i, "estimated_overlay_bytes": 40000}] for i in range(3)}
+        data = {"overlay_layout": overlay_layout_hash({k: [k[1]] for k in chunks}),
+                "overlay_load_samples": [], "overlay_memory_bytes": [40000, 40500, 40200],
+                "overlay_reuse_pairs": [[0, 1, 10], [0, 2, 20], [1, 2, 10]]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "observations.json"
+            path.write_text(json.dumps(data))
+            sizes = {}
+            weights, pairs = overlay_observations(chunks, [path], sizes)
+            self.assertEqual(sizes["m", 1], 40500)
+            data["overlay_memory_bytes"] = [40800, 40000, 41000]
+            path.write_text(json.dumps(data))
+            overlay_observations(chunks, [path], sizes)
+            self.assertEqual(list(sizes.values()), [40800, 40500, 41000])
+            args = chunks, {}, 2 << 16, 1 << 16, weights, pairs
+            self.assertEqual(len(overlay_bank_layout(*args)[0]), 1)
+            widths, layout = overlay_bank_layout(*args, sizes)
+            self.assertEqual(len(set(layout.values())), 3)
+            self.assertLessEqual(sum(widths), 2 << 16)
+            for key in chunks:
+                self.assertGreaterEqual(widths[layout[key]], sizes[key] + 1024)
+                self.assertEqual(widths[layout[key]] % 32, 0)
+            for bad in (None, [], [0, 4, 4], [True, 4, 4], [4, 4, 1 << 32]):
+                data["overlay_memory_bytes"] = bad
+                path.write_text(json.dumps(data))
+                with self.assertRaisesRegex(DiscError, "Invalid linked overlay sizes"):
+                    overlay_observations(chunks, [path], {})
 
     def test_weighted_reuse_outlives_sample_ring(self):
         chunks = {("m", i): [{"id": i}] for i in range(3)}

@@ -1,4 +1,7 @@
 #include "ps2wii/input.hpp"
+#if defined(PS2WII_BOOT_DIAGNOSTICS)
+#include "ps2wii/trace_history.hpp"
+#endif
 
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
@@ -84,10 +87,7 @@ std::atomic<const char *> g_trace_latest{nullptr};
 std::atomic<std::uint32_t> g_trace_sequence{0};
 std::uint32_t g_trace_sequence_flushed = 0;
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
-constexpr std::size_t kTraceRecordCount = 256;
-constexpr std::size_t kTraceRecordBytes = 256;
-char g_trace_records[kTraceRecordCount][kTraceRecordBytes]{};
-std::size_t g_trace_record_total = 0;
+ps2wii::TraceHistory<> g_trace;
 bool g_vector_check_passed = false;
 std::atomic<std::uint32_t> g_native_unit_enters{0};
 #endif
@@ -162,8 +162,7 @@ void trace_stage(const char *stage) {
     ++ps2wii_runner_boot_stage;
     std::snprintf(ps2wii_runner_boot_stage_name, sizeof ps2wii_runner_boot_stage_name, "%s", stage);
     if (!g_boot_complete.load(std::memory_order_relaxed)) std::printf("[PS2Wii stage] %s\n", stage);
-    const std::size_t index = g_trace_record_total++ % kTraceRecordCount;
-    std::snprintf(g_trace_records[index], sizeof g_trace_records[index], "%s", stage);
+    g_trace.append(stage);
     g_trace_lock.clear(std::memory_order_release);
 #else
     (void)stage;
@@ -174,7 +173,7 @@ void flush_trace_file() {
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
     // Hold the trace lock while writing a consistent ring snapshot.
     while (g_trace_lock.test_and_set(std::memory_order_acquire)) LWP_YieldThread();
-    if (g_trace_record_total == 0) {
+    if (g_trace.empty()) {
         g_trace_lock.clear(std::memory_order_release);
         return;
     }
@@ -192,10 +191,7 @@ void flush_trace_file() {
     }
     std::fprintf(file, "checkpoint_begin %u\n", generation);
     if (g_vector_check_passed) std::fprintf(file, "vector_call_masks_passed\n");
-    const std::size_t count = std::min(g_trace_record_total, kTraceRecordCount);
-    const std::size_t first = g_trace_record_total > kTraceRecordCount ? g_trace_record_total % kTraceRecordCount : 0;
-    for (std::size_t i = 0; i < count; ++i)
-        std::fprintf(file, "%s\n", g_trace_records[(first + i) % kTraceRecordCount]);
+    g_trace.visit([file](const char *line) { std::fprintf(file, "%s\n", line); });
 #if defined(PS2WII_CODE_OVERLAYS)
     ps2wii::write_overlay_profile(file);
 #endif

@@ -13,15 +13,15 @@ namespace ps2wii {
 // Count each intervening block once per reuse. Pair weights are a placement
 // heuristic, not a prediction of the exact number of reads.
 class OverlayProfile {
-    static constexpr unsigned limit = 128;
+    static constexpr unsigned limit = 256;
     using Counter = std::atomic<std::uint32_t>;
     std::array<Counter, limit> ids{};
-    // One counter per unordered pair keeps the matrix under 32 KiB.
+    // One counter per unordered pair keeps the diagnostic matrix under 128 KiB.
     std::array<Counter, limit * (limit - 1) / 2> conflicts{};
     std::array<unsigned, limit> recent{};
     Counter reads{}, references{};
     std::atomic<bool> truncated{false};
-    unsigned used = 0;
+    Counter used{};
 
     static constexpr unsigned pair_index(unsigned a, unsigned b) {
         return a > b ? a * (a - 1) / 2 + b : b * (b - 1) / 2 + a;
@@ -33,13 +33,14 @@ public:
         ++references;
         unsigned pos = 0;
         if (slot < 0) {
-            if (used == limit) {
+            const unsigned next = used.load(std::memory_order_relaxed);
+            if (next == limit) {
                 truncated.store(true, std::memory_order_relaxed);
                 return;
             }
-            slot = used;
-            pos = used++;
-            ids[slot].store(index);
+            slot = pos = next;
+            ids[next].store(index, std::memory_order_relaxed);
+            used.store(next + 1, std::memory_order_release);
         } else {
             while (recent[pos] != static_cast<unsigned>(slot)) {
                 const unsigned other = recent[pos++];
@@ -57,8 +58,10 @@ public:
         std::fprintf(file, "overlay_totals references=%u reads=%u\n",
                      static_cast<unsigned>(references.load()), static_cast<unsigned>(reads.load()));
         if (truncated.load()) std::fprintf(file, "overlay_profile_truncated\n");
-        for (unsigned i = 0; i < limit; ++i)
-            for (unsigned j = i + 1; j < limit; ++j) {
+        // Only visit slots whose identifiers are already published.
+        const unsigned count_used = used.load(std::memory_order_acquire);
+        for (unsigned i = 0; i < count_used; ++i)
+            for (unsigned j = i + 1; j < count_used; ++j) {
                 const auto count = conflicts[pair_index(i, j)].load(std::memory_order_acquire);
                 if (count)
                     std::fprintf(file, "overlay_pair %u %u %u\n", static_cast<unsigned>(ids[i].load()),

@@ -179,8 +179,11 @@ $(BUILD_DIR)/%.o: $(ROOT)/%.cpp
 	$(CXX) $(MACHDEP) $(WII_CXXFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/third_party/ps2-native-recomp/runtime/src/system.o: $(RUNTIME)/src/quick_keys.inc
+$(BUILD_DIR)/third_party/ps2-native-recomp/runtime/src/system.o $(BUILD_DIR)/third_party/ps2-native-recomp/runtime/src/disc.o $(BUILD_DIR)/wii-runner/overlay_runtime.o: $(ROOT)/wii-runner/include/ps2wii/activity.hpp
+$(BUILD_DIR)/third_party/ps2-native-recomp/runtime/src/kernel.o $(BUILD_DIR)/third_party/ps2-native-recomp/runtime/src/system.o: $(RUNTIME)/src/kernel.hpp
 $(RUNTIME_OBJECTS): $(RUNTIME)/include/ps2/pace.hpp
 $(BUILD_DIR)/wii-runner/vector_probe.o: $(RUNTIME)/include/ps2/vu.hpp
+$(BUILD_DIR)/wii-runner/main.o: $(ROOT)/wii-runner/include/ps2wii/trace_history.hpp
 
 $(BUILD_DIR)/vu-generated/%.o: $(PS2WII_VU_GENERATED)/%.cpp
 	@mkdir -p $(dir $@)
@@ -192,6 +195,7 @@ $(BUILD_DIR)/iop-generated/%.o: $(PS2WII_IOP_GENERATED)/%.cpp
 
 ifeq ($(CODE_OVERLAYS),1)
 $(BUILD_DIR)/wii-runner/overlay_runtime.o: $(ROOT)/wii-runner/include/ps2wii/overlay_profile.hpp
+$(BUILD_DIR)/wii-runner/overlay_runtime.o: $(ROOT)/wii-runner/include/ps2wii/overlay_lookup.hpp
 $(BUILD_DIR)/wii-runner/overlay_runtime.o $(BUILD_DIR)/wii-runner/main.o: $(ROOT)/wii-runner/include/ps2wii/overlay_dispatch.hpp $(ROOT)/wii-runner/include/ps2wii/overlay_config.hpp
 $(BUILD_DIR)/overlay-plan/overlay_trampolines.o: $(PS2WII_OVERLAY_PLAN)/overlay_trampolines.cpp
 	@mkdir -p $(dir $@)

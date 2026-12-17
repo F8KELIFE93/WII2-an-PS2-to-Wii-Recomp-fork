@@ -1,6 +1,6 @@
 # PS2-to-Wii continuity
 
-Updated 2026-12-16. Keep this file, [the compatibility report](COMPATIBILITY.md), [build handoff](PROJECT_HANDOFF.md) and [roadmap](ROADMAP.md) synchronized.
+Updated 2026-12-17. Keep this file, [the compatibility report](COMPATIBILITY.md), [build handoff](PROJECT_HANDOFF.md) and [roadmap](ROADMAP.md) synchronized.
 
 ## Objective and constraints
 
@@ -9,7 +9,7 @@ Build a reusable native PowerPC converter with optional title adapters. Only tra
 ## Latest verified progress
 
 - One authorized US source is under analysis, Shadow of the Colossus. No title is playable. No controls, audio, saves, graphics or performance improvements are verified.
-- The existing EE translation produced 167 C++ files from the ELF and three XFF candidates. The first seven-block build showed a **return from a loaded native PPC overlay** at 0x92320704, in addition to static EE code. The new planner partitions the same 153 units into 46 blocks sharing eight banks in 17 MiB.
+- The EE translation produced 167 C++ files from the ELF and three XFF candidates. The first seven-block build showed a **return from a loaded native PPC overlay** at 0x92320704, in addition to static EE code. The profiled build groups 153 units into 148 blocks sharing a 17 MiB code reservation. Bank count depends on the input profile.
 - The IRX linker places 11 modules and discovers 1,806 roots. A single linked image yields 44,373 strict IOP entries. Repeating the generation with 23 older captures added produced an identical instruction table. The other historical count of 130,676 included scanning zero-filled memory. Never apply a link report's roots to arbitrary snapshots.
 - At 163 dispatches the EE main thread was waiting on semaphore 13 after an asynchronous FILEIO stat. The disc RPC and six LOADFILE calls had already returned. FILEIO wrote its result to IOP RAM instead of the registered EE buffer. Correcting that destination let the completion handler signal the waiting thread. The earlier report confused an initial count of one with a semaphore ID.
 - The strict Wii Makefile rejects interpreter builds. Capturing a new instruction never authorizes executing it. Supply verified inputs, regenerate and rebuild. The Wii ThreadLocal implementation still has a 32-slot limit and handle reuse needs checking.
@@ -19,6 +19,14 @@ Build a reusable native PowerPC converter with optional title adapters. Only tra
 
 The public preview at `fd678a4` passed all 25 Python tests, the C++ profile test and catalog validation from a clean checkout. The Wii runtime built there using private translated objects and a grouping plan. Its 300-second run reached 135 guest vertical blanks and 132 framebuffer copies. No recognizable game picture was captured. The runner passed the 16-mask cross-object vector check. Keep checking other vector operations and compiler versions.
 
-Inspect polling after guest vertical blank 109. Record the module-relative PC, current wait reason and next scheduled event. Compare GS drawing targets with active display buffers. The high dispatch count alone does not establish progress through the game. Keep profiles separate for each block split. The next milestone is a recognizable game picture, followed by an interactive loop and control verification.
+Run 23 reached 246 guest vertical blanks and 243 framebuffer copies in 540 seconds. The burst after vertical blank 109 subsided around 180. Thread 11 blocked on semaphore 13 and thread 6 signaled it repeatedly. Keep semaphore handling intact. Run 24 cached the validated unit metadata and reached 287 vertical blanks and 284 copies in 540 seconds with the same placement. Both runs showed one untextured sprite in each retained graphics sample, matching draw and display pages, and no nonuniform picture.
+
+Run 25 exercised 45 banks. Runs 26 and 27 added cumulative code and disc I/O and per-thread activity every 16 guest vertical blanks. Both retained 197 disc reads, zero short reads and a sleeping main thread after the dispatch burst. The 45-bank run reloaded 34 blocks per interval of one vertical blank from 208 to 272. The 43-bank run reloaded 39 from 272 to 352. The one shared checkpoint differed by 17 dispatches. Keep the strict comparison and avoid speed claims. All pictures remain uniform.
+
+Use a fresh directory for each `--ee-unit-kib` value. The 16 KiB default reproduces the previous generator. All three sizes passed entry-table and direct-call checks. The 4 KiB variant compiled 657 PPC objects with 606 loadable units. Run 28 tested the 129-bank static placement for 480 seconds and retained all 14 checkpoints through vertical blank 224. Use a new placement profile for each layout. See [the build handoff](PROJECT_HANDOFF.md) for staging and comparison. The next milestone is a recognizable game picture, followed by an interactive loop and control verification.
+
+Run 29 used the same 4 KiB DOL with 154 banks. The runs matched at 11 checkpoints. At guest vertical blank 176, the cumulative load count fell from 12,700 to 212. Run 30 matched all 20 run 29 checkpoints through 320 using 209 banks. It loaded each of the 232 observed blocks once. The display was still gray after loading stopped. Three units of the same module accounted for most repeated transitions. Avoid comparing grouped profiles with `compare-loads`, which requires identical unit grouping.
+
+Run 31 used the run 29 profile with `--min-reuses 5000000` and the resulting grouping hint. The 604-block build reached 361 guest vertical blanks and 356 copies. Each of 20 retained draw samples had one untextured sprite. Investigate the sleep and wake calls for the main thread and the work done by thread 6 after disc reads stop. Capture the caller, target, result and guest time for transitions. Check whether a wake is expected before changing scheduling. Preserve the existing SEM and FILEIO behavior.
 
 The Windows `build-diagnostic` run from a fresh output folder completed all eight original stages. Its DOL ran on the Wii target and returned from a loaded PPC overlay. All generated EE objects matched the earlier build. Removing the timestamp from the Wii runner gave matching hashes after forcing the affected object to recompile. Keep the GCC vector calling convention warning on the verification list.

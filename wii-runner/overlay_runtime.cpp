@@ -1,4 +1,5 @@
 #include "ps2wii/overlay_dispatch.hpp"
+#include "ps2wii/overlay_lookup.hpp"
 
 #include "ps2/generated.hpp"
 #include "ps2/system.hpp"
@@ -17,6 +18,7 @@
 
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
 #include "ps2wii/overlay_profile.hpp"
+#include "ps2wii/activity.hpp"
 extern "C" void ps2wii_trace_sync(const char *stage);
 extern "C" void ps2wii_trace_stage(const char *stage);
 #endif
@@ -48,16 +50,9 @@ struct Chunk {
     std::string filename;
 };
 
-struct Unit {
-    std::string module;
-    std::uint32_t index = 0;
-    std::uint32_t chunk = 0;
-    std::uint32_t offset = 0;
-};
-
 std::string g_root;
 std::vector<Chunk> g_chunks;
-std::vector<Unit> g_units;
+OverlayLookup g_units;
 std::ptrdiff_t g_loaded_chunk = -1;
 std::uint32_t g_active_overlay_calls = 0;
 bool g_ready = false;
@@ -116,21 +111,6 @@ std::uint32_t crc32(const std::uint8_t *data, std::size_t bytes) {
 
 bool same_chunk(const Chunk &a, const std::string &module, std::uint32_t index) {
     return a.module == module && a.index == index;
-}
-
-std::ptrdiff_t find_chunk(const std::string &module, std::uint32_t index) {
-    for (std::size_t i = 0; i < g_chunks.size(); ++i)
-        if (same_chunk(g_chunks[i], module, index)) return static_cast<std::ptrdiff_t>(i);
-    return -1;
-}
-
-const Unit *find_unit(const std::string &module, std::uint32_t index) {
-    const auto key = std::pair{module.c_str(), index};
-    const auto found = std::lower_bound(g_units.begin(), g_units.end(), key, [](const Unit &unit, const auto &value) {
-        const int module_order = unit.module.compare(value.first);
-        return module_order < 0 || (module_order == 0 && unit.index < value.second);
-    });
-    return found != g_units.end() && found->module == module && found->index == index ? &*found : nullptr;
 }
 
 bool load_chunk(std::size_t index, std::string &error) {
@@ -218,6 +198,7 @@ bool load_chunk(std::size_t index, std::string &error) {
     g_loaded_chunk = static_cast<std::ptrdiff_t>(index);
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
     g_profile.touch(index, chunk.profile_slot, true);
+    activity.code_load(chunk.bytes);
     if (trace) ps2wii_trace_stage("overlay_loaded");
 #endif
     return true;
@@ -282,7 +263,7 @@ bool initialize_overlay_runtime(const std::string &game_root, std::string &error
     }
 
     std::vector<Chunk> chunks;
-    std::vector<Unit> units;
+    std::vector<OverlayUnit> units;
     chunks.reserve(chunk_count);
     units.reserve(unit_count);
     std::array<std::uint8_t, kChunkRecordBytes> chunk_record{};
@@ -326,34 +307,25 @@ bool initialize_overlay_runtime(const std::string &game_root, std::string &error
             error = "overlay unit table is truncated";
             return false;
         }
-        Unit unit;
+        OverlayUnit unit;
         if (!fixed_string(unit_record.data(), kModuleNameBytes, unit.module)) {
             std::fclose(file);
             error = "overlay unit has an invalid module name";
             return false;
         }
         unit.index = be32(unit_record.data() + 64);
-        unit.chunk = be32(unit_record.data() + 68);
+        const auto module_chunk = be32(unit_record.data() + 68);
         unit.offset = be32(unit_record.data() + 72);
         const auto chunk = std::find_if(chunks.begin(), chunks.end(), [&](const Chunk &item) {
-            return same_chunk(item, unit.module, unit.chunk);
+            return same_chunk(item, unit.module, module_chunk);
         });
         if (chunk == chunks.end() || unit.offset >= chunk->bytes || (unit.offset & 3u)) {
             std::fclose(file);
             error = "overlay unit points outside its code chunk or is duplicated";
             return false;
         }
+        unit.chunk_slot = static_cast<std::uint32_t>(chunk - chunks.begin());
         units.push_back(std::move(unit));
-    }
-    std::sort(units.begin(), units.end(), [](const Unit &a, const Unit &b) {
-        return a.module != b.module ? a.module < b.module : a.index < b.index;
-    });
-    if (std::adjacent_find(units.begin(), units.end(), [](const Unit &a, const Unit &b) {
-            return a.module == b.module && a.index == b.index;
-        }) != units.end()) {
-        std::fclose(file);
-        error = "overlay unit metadata is duplicated";
-        return false;
     }
     const int trailing = std::fgetc(file);
     const bool eof_ok = trailing == EOF && !std::ferror(file);
@@ -363,9 +335,12 @@ bool initialize_overlay_runtime(const std::string &game_root, std::string &error
         return false;
     }
 
+    if (!g_units.initialize(std::move(units))) {
+        error = "overlay unit metadata is duplicated";
+        return false;
+    }
     g_root = std::move(root);
     g_chunks = std::move(chunks);
-    g_units = std::move(units);
     g_loaded_chunk = -1;
     g_ready = true;
     return true;
@@ -381,15 +356,15 @@ void invoke_overlay_unit(const char *module, std::uint32_t unit_index, ps2::Cpu 
         stop_overlay(cpu, "native overlay runtime is not initialized");
         return;
     }
-    const Unit *unit = find_unit(module, unit_index);
+    const OverlayUnit *unit = g_units.find(module, unit_index);
     if (!unit) {
         char reason[128];
         std::snprintf(reason, sizeof reason, "no native PPC overlay for %s unit 0x%04X", module, unit_index);
         stop_overlay(cpu, reason);
         return;
     }
-    const std::ptrdiff_t chunk_index = find_chunk(unit->module, unit->chunk);
-    if (chunk_index < 0) {
+    const std::ptrdiff_t chunk_index = unit->chunk_slot;
+    if (unit->chunk_slot >= g_chunks.size()) {
         stop_overlay(cpu, "native overlay unit references a missing chunk");
         return;
     }

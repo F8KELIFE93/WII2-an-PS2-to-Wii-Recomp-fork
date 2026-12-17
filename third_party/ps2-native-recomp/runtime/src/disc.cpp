@@ -4,6 +4,9 @@
 #include "ps2/os.hpp"
 #include "disc_folder.hpp"
 #include "load_stats.hpp"
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+#include "ps2wii/activity.hpp"
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -181,7 +184,11 @@ bool read_bytes(std::uint64_t offset, void *out, std::size_t size) {
     if (!size) return true;
     const cost::Timer time_it(cost::kDisc);
     if (cost::on()) cost::g_disc_bytes += size;
-    return g_reader(offset, out, size) == size;
+    const auto got = g_reader(offset, out, size);
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+    if (g_indexed) ps2wii::activity.disc_read(offset, size, got);
+#endif
+    return got == size;
 }
 
 bool read(std::uint32_t sector, std::uint32_t count, void *out) {
@@ -191,6 +198,9 @@ bool read(std::uint32_t sector, std::uint32_t count, void *out) {
     if (cost::on()) cost::g_disc_bytes += want;
     const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
     const std::size_t got = g_reader(static_cast<std::uint64_t>(sector) * kSector, out, want);
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+    if (g_indexed) ps2wii::activity.disc_read(static_cast<std::uint64_t>(sector) * kSector, want, got);
+#endif
     if (hitch::on()) {  // PS2_HITCH_LOG=<ms>: a disc read that held the game up (one third of the limit, since a frame has other work too)
         const double ms = hitch::ms_since(started);
         if (ms > hitch::threshold_ms() / 3) std::fprintf(stderr, "[hitch] disc read of %u sectors at sector %u (%.1f MB) took %.1f ms\n", count, sector, want / 1048576.0, ms);

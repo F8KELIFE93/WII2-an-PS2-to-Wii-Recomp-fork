@@ -55,7 +55,7 @@ def build(args):
     if os.environ.get("PS2WII_CATALOG"):
         env["PS2WII_CATALOG"] = str(Path(os.environ["PS2WII_CATALOG"]).resolve())
     output.mkdir(parents=True)
-    report = {"format_version": 1, "status": "building_diagnostic", "steps": [],
+    report = {"format_version": 1, "status": "building_diagnostic", "steps": [], "ee_unit_kib": args.ee_unit_kib,
               "gameplay_verified": False, "disc_sha256": digest(iso), "recompiler_sha256": digest(tool)}
 
     def record():
@@ -94,7 +94,7 @@ def build(args):
          output / "iop-generated")
     runtime = ["--runtime-bin", args.runtime_bin.resolve()] if args.runtime_bin else []
     step("translate-ee", *cli, "translate-game", output / "title/assets/game.elf", "--recompiler", tool,
-         "--modules", modules, *runtime, "--output", output / "ee")
+         "--modules", modules, "--ee-unit-kib", args.ee_unit_kib, *runtime, "--output", output / "ee")
     step("compile-ee", *cli, "compile-ppc", output / "ee/generated", "--compiler", compiler, "--jobs", args.jobs,
          "--optimization", "Os", "--runtime-include", ROOT / "third_party/ps2-native-recomp/runtime/include",
          "--output", output / "ee-objects")

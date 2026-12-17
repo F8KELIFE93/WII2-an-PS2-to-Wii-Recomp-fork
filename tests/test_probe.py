@@ -12,6 +12,82 @@ from tools import wii_probe as probe
 
 
 class ProbeTests(unittest.TestCase):
+    def test_compare_loads_only_matches_identical_inputs_and_guest_progress(self):
+        def export(path, index, frame, disc="c", short=0, dispatch=17):
+            path.mkdir(exist_ok=True)
+            staged = {"GAME.ISO": disc * 64, "GAME.ELF": "1" * 64, "BOOT.TXT": "2" * 64,
+                      "BOOT.DOL": "3" * 64, "OVERLAYS.IDX": index * 64}
+            trace = (f"activity frame={frame} dispatch={dispatch} loads={frame} code_bytes=64 reads=2 disc_bytes=45 "
+                     f"short={short} last_offset=60\n").encode()
+            observations = {**probe.trace_summary(trace), "overlay_layout": "d" * 64}
+            (path / "runtrace.log").write_bytes(trace)
+            (path / "staged.json").write_text(json.dumps(staged))
+            (path / "observations.json").write_text(json.dumps(observations))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / "a", Path(tmp) / "b"
+            export(a, "a", 32)
+            export(b, "b", 32)
+            point, = probe.compare_loads(a, b)["checkpoints"]
+            self.assertEqual((point["guest_vblanks"], point["after_bytes"]), (32, 64))
+            export(b, "b", 32, dispatch=18)
+            with self.assertRaisesRegex(ValueError, "vertical blank 32, dispatches 17 vs 18"):
+                probe.compare_loads(a, b)
+            export(a, "a", 32, short=1)
+            export(b, "b", 32, short=1)
+            with self.assertRaisesRegex(ValueError, "short reads in both runs"):
+                probe.compare_loads(a, b)
+            export(a, "a", 32)
+            for index, frame, disc, short in (("a", 32, "c", 0), ("b", 16, "c", 0),
+                                              ("b", 32, "4", 0), ("b", 32, "c", 1)):
+                export(b, index, frame, disc, short)
+                with self.assertRaises(ValueError):
+                    probe.compare_loads(a, b)
+            (b / "runtrace.log").write_bytes(b"modified")
+            with self.assertRaisesRegex(ValueError, "Trace does not match"):
+                probe.compare_loads(a, b)
+
+    def test_activity_keeps_thread_windows_separate_and_large_counts_intact(self):
+        start = b"activity frame=16 dispatch=10 loads=1 code_bytes=4 reads=0 disc_bytes=0 short=0 last_offset=0\n"
+        end = (b"activity frame=32 dispatch=100 loads=4098 code_bytes=4294970368 reads=4098 "
+               b"disc_bytes=4294969347 short=1 last_offset=0\n")
+        thread = b"ee_thread frame=32 id=4 entries=68 pc=00000020 status=4 wait=2 object=17\n"
+        trace = thread + start + thread + end + b"guest_watch\n" + thread + thread[:-3]
+        a, b = probe.trace_summary(trace)["activity_samples"]
+        self.assertIsNone(a["last_offset"])
+        self.assertEqual(a["threads"], [])
+        self.assertEqual(b["overlay_bytes"], 4294970368)
+        self.assertEqual(b["disc_bytes"], 4294969347)
+        self.assertEqual(b["short_reads"], 1)
+        self.assertEqual(b["last_offset"], 0)
+        self.assertEqual(b["threads"], [{"id": 4, "entries": 68, "pc": "0x00000020",
+                                         "state": "waiting", "wait": "semaphore", "object": 17}])
+        self.assertEqual(probe.trace_summary(end[:-2])["activity_samples"], [])
+
+    def test_execution_windows_must_pair_across_interleaved_output(self):
+        sample = (b"ee_sample dispatch=131071 frame=14 pc=00101008 module=test module offset=00001008 "
+                  b"ra=00101234 thread=4 reason=budget budget=-3 time=500 next=5 due_in=45\n")
+        counts = (b"ee_waits dispatch=131071 switches=4 waits=3 blocked=1 signals=2 wakes=0 polls=2 misses=1 "
+                  b"last_block=4/17/00101234 last_wake=0/0/00000000\n")
+        summary = probe.trace_summary(counts + sample + b"guest_watch\n" + counts + counts + sample)
+        window, = summary["execution_windows"]
+        self.assertEqual(window["offset"], "0x00001008")
+        self.assertEqual(window["next_event"], {"id": 5, "due_in": 45})
+        self.assertEqual(window["last_block"], {"thread": 4, "semaphore": 17, "ra": "0x00101234"})
+        self.assertIsNone(window["last_wake"])
+        self.assertEqual(window["budget"], -3)
+        self.assertEqual(probe.trace_summary(sample + counts.replace(b"131071", b"262142"))["execution_windows"], [])
+        self.assertEqual(probe.trace_summary(sample + counts[:-2])["execution_windows"], [])
+
+    def test_draw_samples_keep_display_separate_and_drop_stale_targets(self):
+        line = (b"gs_sample copy=3 draws=1 textured=0 last_type=6 target=3 target_psm=0 "
+                b"mask=FF000000 circuit=2 display=0 display_psm=1\n")
+        drawn, idle = probe.trace_summary(line + line.replace(b"draws=1", b"draws=0"))["draw_samples"]
+        self.assertEqual(drawn["last_draw"]["page"], 3)
+        self.assertEqual(drawn["display"], {"circuit": 2, "page": 0, "format": 1})
+        self.assertIsNone(idle["last_draw"])
+        self.assertEqual(probe.trace_summary(line[:-3])["draw_samples"], [])
+
     def test_last_complete_trace_survives_interruption(self):
         entries = {"runtrace.log": (5, 0, False), "runtrace.bak": (6, 0, False)}
         def snapshot(n):
@@ -113,6 +189,8 @@ class ProbeTests(unittest.TestCase):
                     probe.overlay_files(build)
             (folder / "overlays.idx").write_bytes(v2 + struct.pack(">I", 2 << 20) + unit)
             self.assertEqual(probe.overlay_files(build)[1]["overlays/code.bin"], bank)
+            padded = v2[:96] + struct.pack(">I", 128) + v2[100:] + struct.pack(">I", 2 << 20) + unit
+            self.assertEqual(probe.index_dimensions(padded), (probe.index_layout(index + unit), [128]))
             bank.write_bytes(b"fail")
             with self.assertRaisesRegex(ValueError, "does not match"):
                 probe.overlay_files(build)

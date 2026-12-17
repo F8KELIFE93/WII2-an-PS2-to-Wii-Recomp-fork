@@ -23,6 +23,10 @@
 #include <map>
 #include <vector>
 
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+extern "C" void ps2wii_trace_stage(const char *stage);
+#endif
+
 namespace ps2::kernel {
 
 // PS2_TRACE_INTC=1: the EE interrupt side in the log. Off by default; every place that traces tests this one flag.
@@ -106,6 +110,14 @@ std::vector<Handler> g_intc_handlers;
 std::vector<Handler> g_dmac_handlers;
 std::map<int, Alarm> g_alarms;
 int g_current = 0;
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+struct WaitSample {
+    unsigned switches{}, waits{}, blocks{}, signals{}, wakes{}, polls{}, misses{};
+    int waiter{}, signaler{}, wait_id{}, signal_id{};
+    std::uint32_t wait_ra{}, signal_ra{};
+} g_wait_sample;
+std::array<unsigned, 256> g_thread_entries{};
+#endif
 int g_next_handler = 1;
 std::uint64_t g_order = 0;
 bool g_in_handler = false;
@@ -181,6 +193,11 @@ Thread *best_ready() {
 void switch_to(Cpu &c, Thread *next) {
     Thread *cur = current();
     if (cur == next) return;
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+    ++g_wait_sample.switches;
+    if (next && static_cast<unsigned>(next->id) < g_thread_entries.size())
+        ++g_thread_entries[next->id];
+#endif
     if (cur && (cur->status == kRun || cur->status == kReady || cur->status == kWait || cur->status == kSuspend || cur->status == kWaitSuspend)) {
         save_context(c, cur->context);
         if (cur->status == kRun) cur->status = kReady;
@@ -589,6 +606,9 @@ void write_thread_status(int id, std::uint32_t p) {
 }
 
 void signal_sema(Cpu &c, int id, bool interrupt) {
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+    ++g_wait_sample.signals;
+#endif
     Semaphore *found = find_sema(id);
     if (!found) {
         ret(c, -1);
@@ -597,6 +617,12 @@ void signal_sema(Cpu &c, int id, bool interrupt) {
     Semaphore &s = *found;
     ret(c, id);
     if (!s.waiters.empty()) {
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+        ++g_wait_sample.wakes;
+        g_wait_sample.signaler = g_current;
+        g_wait_sample.signal_id = id;
+        g_wait_sample.signal_ra = c.r[31].w[0];
+#endif
         const int waiter = s.waiters.front();
         s.waiters.pop_front();
         if (Thread *t = thread(waiter)) release(*t, id);
@@ -607,6 +633,9 @@ void signal_sema(Cpu &c, int id, bool interrupt) {
 }
 
 void wait_sema(Cpu &c, int id) {
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+    ++g_wait_sample.waits;
+#endif
     Semaphore *found = find_sema(id);
     if (!found) {
         ret(c, -1);
@@ -623,6 +652,12 @@ void wait_sema(Cpu &c, int id) {
         return;
     }
     s.waiters.push_back(g_current);
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+    ++g_wait_sample.blocks;
+    g_wait_sample.waiter = g_current;
+    g_wait_sample.wait_id = id;
+    g_wait_sample.wait_ra = c.r[31].w[0];
+#endif
     block_current(c, kWaitSema, id);
 }
 
@@ -631,6 +666,10 @@ const char *syscall_name(std::uint32_t n);
 }
 
 void reset() {
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+    g_wait_sample = {};
+    g_thread_entries.fill(0);
+#endif
     g_threads.clear();
     g_semas.clear();
     index_semas();
@@ -695,6 +734,34 @@ bool must_unwind() {
 bool in_handler() { return g_in_handler; }
 bool interruptible() { return interrupts_enabled() && !g_in_handler; }
 int current_thread() { return g_current; }
+
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+void trace_waits(std::uint32_t dispatches) {
+    const auto &s = g_wait_sample;
+    char line[256];
+    std::snprintf(line, sizeof line,
+        "ee_waits dispatch=%u switches=%u waits=%u blocked=%u signals=%u wakes=%u polls=%u misses=%u last_block=%d/%d/%08X last_wake=%d/%d/%08X",
+        dispatches, s.switches, s.waits, s.blocks, s.signals, s.wakes, s.polls, s.misses,
+        s.waiter, s.wait_id, s.wait_ra, s.signaler, s.signal_id, s.signal_ra);
+    ps2wii_trace_stage(line);
+    g_wait_sample = {};
+}
+
+void trace_scheduled(std::uint32_t frame) {
+    for (const auto &[id, t] : g_threads) {
+        if (static_cast<unsigned>(id) >= g_thread_entries.size()) continue;
+        const auto entries = g_thread_entries[id];
+        if (!entries && id != g_current && id != 1) continue;
+        const auto pc = (id == g_current ? g_cpu.pc : t.context.pc) & ~kUnwind;
+        char line[128];
+        std::snprintf(line, sizeof line,
+            "ee_thread frame=%u id=%d entries=%u pc=%08X status=%d wait=%d object=%d",
+            frame, id, entries, pc, t.status, static_cast<int>(t.wait), t.wait_id);
+        ps2wii_trace_stage(line);
+    }
+    g_thread_entries.fill(0);
+}
+#endif
 
 // A hold of the picture pace is due: hold the thread it is for, at this safe point, until the refresh in g_pace_until.
 static void pace_serve(Cpu &c) {
@@ -1372,6 +1439,10 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     case 0x44: wait_sema(c, static_cast<int>(arg(c, 0))); break;
     case 0x45: case 0x46: {
         auto it = g_semas.find(static_cast<int>(arg(c, 0)));
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+        ++g_wait_sample.polls;
+        if (it == g_semas.end() || it->second.count <= 0) ++g_wait_sample.misses;
+#endif
         if (it == g_semas.end() || it->second.count <= 0) { ret(c, -1); break; }
         --it->second.count;
         ret(c, it->first);

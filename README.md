@@ -32,6 +32,8 @@ The command extracts the boot ELF and candidate modules, translates EE and IOP c
 
 If the command succeeds, use the output's `wii-build` subfolder with the probe below. The command never launches Dolphin, publishes anything or marks a title playable.
 
+Both `build-diagnostic` and `translate-game` accept `--ee-unit-kib 4`, `8` or `16`. The default remains 16 KiB of PS2 address space per translated unit. Smaller units are experimental. They can reduce the amount of unused code loaded alongside frequently called functions, but add calls across unit boundaries. Rebuild the host recompiler before using the smaller sizes. Use a new output directory and collect new placement profiles after changing the unit size. The separate `--units-per-chunk` setting groups compiled units into loadable blocks.
+
 ### Individual conversion stages
 
 ```powershell
@@ -61,6 +63,8 @@ python -m tools.wii_probe inspect D:\work\probe --summary --output D:\work\run-0
 ~~~
 
 Initialize once. Each **stage resets the scratch filesystem and discards previous traces and recordings**. Export them first to a new private folder. Staging checks overlay sizes and CRCs, reads back each new file by SHA-256, and reuses the verified disc extent. Add `--verify-disc` to recheck it. The optional run command opens only the generated Wii DOL with a temporary profile, disables folder sync and stop prompts, and closes its own process at the time limit. A timeout or a runner boot marker alone cannot establish a successful conversion.
+
+Use `python -m tools.wii_probe compare-loads D:\work\run-01 D:\work\run-02` to compare two different bank placements for the same diagnostic executable. It reports cumulative code loads and bytes at matching guest checkpoints. See [the handoff](PROJECT_HANDOFF.md#reading-a-diagnostic-trace) for the comparison requirements.
 
 The report separates a display request from a successful copy to the Wii framebuffer. A single-color image still counts as a copy. Diagnostic builds attempt to save the first source image with different RGB values as `first.bmp`. Check it visually before drawing conclusions about rendering. Keep this image, execution traces, recordings and build outputs private. See the [build handoff](PROJECT_HANDOFF.md) for using a matching report to guide code placement.
 

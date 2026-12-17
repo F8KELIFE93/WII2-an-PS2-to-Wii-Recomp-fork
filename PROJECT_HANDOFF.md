@@ -46,9 +46,11 @@ Use one or more space-separated paths without embedded spaces. Remove the variab
 
 For private VU captures, build tools/vurecomp with CMake. Run the resulting vurecomp executable with the exported vu1-recordings folder or a dash, a new output folder, optional --vu0-dir followed by the vu0-recordings folder, and --strict-aot. Supply the output folder to Make, never the raw recording folder. Code generation alone is insufficient to verify execution.
 
-New diagnostic builds also report completed block reads and references that switch blocks. A return to the caller counts as a reference. For the first 128 distinct blocks, each reuse adds one to the weight of each distinct intervening block. Earlier builds tracked 64. New builds flag truncation in the trace if more blocks are seen. These weights reveal potential conflicts even on hits. The planner combines them with sampled evictions, then tries cheaper placements. Reported weights do not predict the exact number of loads. These counters are sampled while the game thread runs.
+Diagnostic builds also report completed block reads and references that switch blocks. A return to the caller counts as a reference. For the first 256 distinct blocks, each reuse adds one to the weight of each distinct intervening block. Earlier builds tracked 64 or 128. The trace flags truncation if more blocks are seen. These weights reveal potential conflicts even on hits. The planner combines them with sampled evictions, then tries cheaper placements. Reported weights do not predict the exact number of loads. These counters are sampled while the game thread runs.
 
 ## Reproducing profile-guided grouping
+
+The default EE translation spans 16 KiB per unit. With a newly built host tool, pass `--ee-unit-kib 4` or `--ee-unit-kib 8` to `translate-game` to try finer splits before recompiling the objects. The command checks each resident and relocatable unit's address, source file, entry table and switch cases. It also checks directly emitted calls against the destination unit and entry. See `ee_dispatch` in `translation.json`. Indirect calls and runtime behavior still require native tests. Distinct unit widths require their own source, object, plan, profile and build directories.
 
 Start with a single-unit plan from `plan-overlays --units-per-chunk 1`. Link, stage and run that plan using the commands above. Save the matching observations as `$work/single/observations.json`. Use the same sources and object files to make a fresh grouped plan.
 
@@ -63,6 +65,29 @@ $env:PS2WII_BUILD_ROOT = "$work/grouped-build"
 
 The placement hint projects single-unit measurements onto the new groups. Gather a new trace to measure actual behavior. `inspect` selects the latest complete checkpoint across the two alternating trace files. Keep all profiles and game-derived outputs outside Git.
 
+To try a new placement without changing the grouping, keep the original plan and set `PS2WII_OVERLAY_PROFILES` to the matching `observations.json`. Rebuild in a separate output directory. The export includes `overlay_memory_bytes` in index order, including zero-fill space. Older profiles omit this field and use the original 32 KiB allowance per block. For matching measurements the planner also tries the larger of the estimated and observed sizes plus 1 KiB, rounded up to 256 bytes. It accepts this alternative only if it improves the conflict score without increasing the size-weighted penalty. The linker checks every new extent before publishing the index. If a new link outgrows a bank, collect a fresh profile from an unprofiled build.
+
+## Reading a diagnostic trace
+
+With `BOOT_DIAGNOSTICS=1`, the private observation file includes the following data from the retained checkpoint.
+
+- `execution_windows` pairs a sample taken every 131,071 outer EE dispatch returns with counts of thread switches, semaphore waits, blocks, signals, wakes and polls. Each pair must have the same dispatch count. The sample identifies the next PC, module offset, return address, active thread, return reason and next scheduled event in guest cycles. A resident address uses base zero. A module that cannot be confirmed is labeled unknown. The last blocking and waking calls need not refer to the same event.
+- `draw_samples` records the draw count and textured draw count since the previous source copy. It samples two consecutive copies out of 16 and changes in draw count. The last draw and active display use 8 KiB page numbers and GS pixel formats. A matching page does not establish that a draw changed visible pixels.
+- `activity_samples` records cumulative successful overlay loads and bytes, disc transfer counts, received bytes, short reads and last offset every 16 guest vertical blanks. Disc counters track calls reaching the reader through the sector and byte read paths after indexing. The associated EE thread entries count switches into each ID during the interval. Each record includes the current or saved PC and any wait object. The main thread and current thread are included even if never switched in. Discarded trace lines may leave a partial list.
+- Inspect `source_picture` and the private bitmap before claiming a recognizable image. A single color or a changing PC cannot establish a successful conversion. Earlier checkpoints may have rolled out of the retained trace.
+
+Run `python -m tools.wii_probe compare-loads BEFORE AFTER` on two private export directories. Use the same game, boot configuration, Wii DOL and chunk membership with different linked overlay indices. The command checks trace hashes and compares only retained frames with matching dispatch counts and disc activity and no short reads. If none match, check the counters at the last shared vertical blank. Matching these counters cannot establish identical game state or a frame rate.
+
+Diagnostics retain the first 32 activity counters as they leave the 256-event ring. This preserves early comparison points when the tests end at different times. Older counters can have no thread details because only the recent events retain thread records.
+
+The loader resolves each unit's module-local block number to a validated table slot during initialization. Its lookup cache stores immutable unit metadata. It always checks bank residency before calling native code. When choosing unequal banks, the planner also tries ordering conflicts by the estimated cost of reloading both blocks per byte of reserved memory. This alternative must reduce the conflict count without increasing the size-weighted penalty. Both scores are estimates. Compare real reads at matched guest checkpoints before claiming a performance change.
+
 ## Synthetic verification
 
 Run synthetic checks with `python -m unittest discover -s tests -v`. Compile `tests/overlay_profile.cpp` with a C++20 host compiler and `-I wii-runner/include` to a private scratch directory. Its six references should yield four reads and pair counts of 1, 2 and 2. No disc is needed.
+
+Compile and run `tests/overlay_lookup.cpp` the same way with assertions enabled. It checks duplicate entries, colliding indices, missing units and reuse of a unit number in another module.
+
+Use the same command with `tests/activity.cpp` to check partial reads, zero-length requests and cumulative byte counts beyond 4 GiB.
+
+`tests/trace_history.cpp` exercises chronological order, checkpoint retention, line length and repeated wraparound with a small ring.

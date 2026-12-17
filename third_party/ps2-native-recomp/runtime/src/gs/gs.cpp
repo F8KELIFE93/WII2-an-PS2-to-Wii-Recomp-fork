@@ -59,6 +59,11 @@ std::uint32_t g_finish_pending = 0;  // FINISH events that arrived while CSR.FIN
 bool g_path1_drawing = false;  // one thread: write() is drawing a PATH1 packet (path1_drawing)
 std::uint32_t g_finish_queued = 0;   // FINISH writes that came while an earlier one was still on its way; each gets its own event (not in a state)
 std::uint64_t g_primitives = 0;
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+struct DrawSample {
+    unsigned copies{}, draws{}, textured{}, type{}, target{}, mask{}, format{}, previous_draws{};
+} g_sample;
+#endif
 constexpr std::uint64_t kFinishDelay = 1000; // EE cycles from the FINISH write to CSR.FINISH
 
 #ifdef PS2_GPU
@@ -590,6 +595,9 @@ void render_reset() {
     ++g_setup_generation;
     g_transfer = Transfer{};
     g_primitives = 0;
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+    g_sample = {};
+#endif
     raster::reset();
 }
 
@@ -846,6 +854,16 @@ void transfer(const State &s, std::uint64_t dir) {
 #endif
         }
         ++g_primitives;
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+        const auto attr = (s.prmodecont & 1u) ? s.prim : s.prmode;
+        const auto frame = s.ctx[(attr >> 9) & 1u].frame;
+        ++g_sample.draws;
+        g_sample.textured += (attr >> 4) & 1u;
+        g_sample.type = prim;
+        g_sample.target = frame & 0x1ffu;
+        g_sample.format = (frame >> 24) & 0x3fu;
+        g_sample.mask = static_cast<unsigned>(frame >> 32);
+#endif
     }
     switch (prim) {
     case 2:
@@ -1910,6 +1928,20 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
     width = dw / magh;
     height = display_height(disp, r.smode2);
     if (!width || !height || width > 2048 || height > 2048) return false;
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+    // Both base addresses use 8 KiB pages. Sample consecutive copies to see buffer flips.
+    auto &sample = g_sample;
+    if ((sample.copies++ & 15u) < 2 || sample.draws != sample.previous_draws) {
+        char line[192];
+        std::snprintf(line, sizeof line,
+            "gs_sample copy=%u draws=%u textured=%u last_type=%u target=%u target_psm=%u mask=%08X circuit=%d display=%u display_psm=%u",
+            sample.copies, sample.draws, sample.textured, sample.type, sample.target,
+            sample.format, sample.mask, circuit + 1, fbp, psm);
+        ps2wii_trace_stage(line);
+    }
+    sample.previous_draws = sample.draws;
+    sample.draws = sample.textured = 0;
+#endif
     const bool halved = (r.smode2 & 3u) == 3u;
 #ifdef PS2_GPU
     if (gpu_on()) {
