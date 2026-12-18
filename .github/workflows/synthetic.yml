@@ -14,12 +14,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  checks:
+    name: Converter, runtime and localization (synthetic)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Check Python, C++20 and the English catalog
+      - name: Explain what this run covers
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          ### Synthetic checks
+
+          | Check | What it covers |
+          | --- | --- |
+          | Python | Build steps, module linking, code placement, input profiles, diagnostics and translations |
+          | C++20 | Controller mappings, code lookup and reuse, activity counters and trace history |
+          | English catalog | Export and reimport must preserve every byte |
+
+          The checks use generated examples and a host compiler. They do not build a Wii game or verify gameplay, performance or physical controllers.
+          SUMMARY
+      - name: Run Python and C++20 tests and round-trip the English catalog
         run: python3 -m tools.check --cxx g++
+
+  # Keep the existing required check until the branch rule uses the new job name.
+  # Run even after a failure so a skipped dependency cannot report a passing gate.
+  test:
+    needs: checks
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Forward the synthetic check result to branch protection
+        env:
+          RESULT: ${{ needs.checks.result }}
+        run: test "$RESULT" = success
