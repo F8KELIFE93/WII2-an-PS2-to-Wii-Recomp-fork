@@ -20,7 +20,7 @@ The Wii build uses selected runtime sources and the local runner. It requires
 paths stop when required native code is unavailable. The desktop interpreter,
 WebGPU renderer and dynamic host compiler are excluded from this conversion
 path. Upstream comments describe upstream experiments and do not establish
-title support on Wii. See the [compatibility report](../../COMPATIBILITY.md)
+title support on Wii. See the [compatibility report](https://github.com/Haisom/PS2-to-Wii-Recomp/wiki/Compatibility)
 for verified Wii results.
 
 The Wii port also decodes DMA tags, VIF commands, GIF packet lengths, register
