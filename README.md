@@ -2,6 +2,10 @@
 
 An experimental toolchain for translating PlayStation 2 software into native Wii PowerPC code. The long-term goal is a reusable conversion core for a broad range of PS2 titles, with optional adapters for title-specific loaders, formats, and controls.
 
+**This project is vibe coded.** The maintainer uses AI coding tools to develop and debug the converter. [Contributors](CONTRIBUTING.md) are welcome to write code entirely by hand, use AI assistance, or combine both. We review changes by the same standards and document what has been tested.
+
+New to the project? The [plain-English glossary](GLOSSARY.md) explains the hardware, build commands and results you’ll see here.
+
 The Wii output must execute translated PowerPC code. A PS2 interpreter or emulator is not an accepted conversion path. Dolphin may be used to validate a generated Wii executable as a Wii target; it is not part of conversion.
 
 ## Status

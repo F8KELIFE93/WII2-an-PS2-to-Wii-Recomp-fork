@@ -2,6 +2,10 @@
 
 Contributions to the converter software are welcome. Start with a focused issue or pull request describing the code path, format, or Wii service being changed and the evidence used to check it.
 
+The project is **vibe coded**. We welcome fully human-written code, AI-assisted work and a mix of both. Using AI is optional. Whichever tools you use, explain the change, review the code you submit and say which checks you ran and what remains unverified.
+
+The [glossary](GLOSSARY.md) explains our terminology. When introducing a term in public documentation, add a short definition using the spelling people will see in the tool or report.
+
 ## Project rules
 
 - Keep the shared converter reusable. Put confirmed title-specific behavior in explicit adapters or profiles.
