@@ -2,7 +2,7 @@
   <img src="assets/ps2-to-wii.png" width="288" alt="PS2 to Wii logo with code brackets and a gear">
 </p>
 
-# PS2Wii-Recomp
+# PS2-to-Wii-Recomp
 
 An experimental converter for translating PlayStation 2 software into native Wii PowerPC code. The goal is accurate, playable conversions across a broad range of titles. **No complete game is playable yet.**
 
