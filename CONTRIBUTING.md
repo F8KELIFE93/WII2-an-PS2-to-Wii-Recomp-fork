@@ -4,7 +4,7 @@ Contributions to the converter software are welcome. Start with a focused issue 
 
 The project is **vibe coded**. We welcome fully human-written code, AI-assisted work and a mix of both. Using AI is optional. Whichever tools you use, explain the change, review the code you submit and say which checks you ran and what remains unverified.
 
-The [glossary](GLOSSARY.md) explains our terminology. When introducing a term in public documentation, add a short definition using the spelling people will see in the tool or report.
+The [glossary](https://github.com/Haisom/PS2-to-Wii-Recomp/wiki/Glossary) explains our terminology. When introducing a term in public documentation, add a short definition using the spelling people will see in the tool or report.
 
 ## Project rules
 
@@ -17,14 +17,9 @@ The [glossary](GLOSSARY.md) explains our terminology. When introducing a term in
 - Do not claim graphics or frame-rate improvements without measurements.
 - Converter interface text must be localizable. Do not place translations or game-provided text in conversion inputs or generated game data.
 
+
 ## Changes and checks
 
-Run `python -m tools.check --cxx g++` to run the same synthetic checks as GitHub Actions. Substitute `clang++` for GCC if needed. The command runs the Python suite, builds and executes the standalone C++20 tests with assertions enabled, and checks an English catalog round trip. It prints a short summary on success and the failed command's output on error. No Wii SDK or game files are needed. Keep all private tests and their outputs off GitHub.
-
-Run `python -m unittest discover -s tests -v` from the repository root with Python 3.10 or newer. These tests use synthetic data. You can work on the parser, placement logic, probe validation or interface translations without supplying a game. See [the build handoff](PROJECT_HANDOFF.md) for native diagnostics.
-
-For a Wii-side report, include the toolchain versions, the step that failed, the last diagnostic counters and a minimal reproduction. Keep raw logs, traces, memory snapshots, media, generated code, exact disc data and personal paths on your own computer. Review attachments before posting.
-
-Keep changes narrow and document the relevant commands and results. Synthetic fixtures should be used where practical for instruction and file-format behavior. If a check depends on proprietary input, describe the fixture structure and expected result without committing that input or its extracted contents.
+See the [contribution guide](https://github.com/Haisom/PS2-to-Wii-Recomp/wiki/Contributing) for synthetic checks, private diagnostics and reporting standards. Update the [wiki](https://github.com/Haisom/PS2-to-Wii-Recomp/wiki) when behavior changes.
 
 By submitting a contribution, you agree that your original project changes may be distributed under the MIT License in the repository. Existing third-party material remains under its own license.
