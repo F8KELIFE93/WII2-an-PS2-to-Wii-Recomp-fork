@@ -444,9 +444,8 @@ void fast_upper(Vu0Regs &r, const Decoded &d, UpperOut &o) {
 void scan_flags(int unit, const std::uint8_t *code, std::uint32_t size) {
     bool used = false, clock = false;
     for (std::uint32_t pc = 0; pc < size && !(used && clock); pc += 8) {
-        std::uint32_t lo, hi;
-        std::memcpy(&lo, code + pc, 4);
-        std::memcpy(&hi, code + pc + 4, 4);
+        const auto lo = load<std::uint32_t>(code + pc);
+        const auto hi = load<std::uint32_t>(code + pc + 4);
         if (reads_q(hi)) clock = true;
         if (hi & 0x80000000u) continue;
         switch (lo >> 25) {
@@ -548,8 +547,7 @@ void xgkick(Unit &u, std::uint32_t address) {
     std::uint32_t q = first, count = 0;
     bool done = false, cut = false;
     while (!done && count < qwords) {
-        std::uint64_t tag;
-        std::memcpy(&tag, qword(u, q), 8);
+        const auto tag = load<std::uint64_t>(qword(u, q));
         ++q;
         ++count;
         const std::uint32_t nloop = static_cast<std::uint32_t>(tag) & 0x7FFFu;

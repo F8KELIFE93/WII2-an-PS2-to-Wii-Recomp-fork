@@ -2,12 +2,15 @@
 
 A source translation or link does not pass a milestone that requires a running native Wii game.
 
+Use the [plain-English glossary](GLOSSARY.md) to look up abbreviations, build stages and evidence terms.
+
 ## 0. Repository safety and collaboration — Partial
 
 - [x] Keep user images, firmware, extracts, and generated game outputs outside the repository.
 - [x] Include project license, contribution rules, third-party notices, and ignore rules.
 - [x] User created the public GitHub remote.
 - [x] Open the software project to experimental contributions before playable conversion.
+- [x] Explain the project’s development process, contributor options and terminology in a [glossary](GLOSSARY.md).
 - [x] Verify a clean public clone, run synthetic checks and rebuild the Wii diagnostic runtime using private generated inputs.
 - [x] Automate public Python, C++20 and converter catalog checks for main-branch pushes and pull requests. [First hosted run](https://github.com/Haisom/PS2-to-Wii-Recomp/actions/runs/50173362683) passed.
 - [ ] Document a complete reproducible contributor build from a fresh checkout.
@@ -49,10 +52,13 @@ A source translation or link does not pass a milestone that requires a running n
 - [x] Trace main thread sleep and wake requests and measure system call activity during uniform frames.
 - [x] Separate semaphore traffic from blocking and correlate a sleeping worker with a candidate XFF2 call site using a second thread entry.
 - [x] Verify the inferred module location at runtime and trace the worker's outstanding requests around the last resource reads.
-- [ ] Verify native graphics completion delivery and resumption of stage loading.
-- [ ] Identify the work that prevents a recognizable picture after disc reads stop.
-- [ ] Identify the first nonuniform picture or the next unsupported execution path after the burst of thread switches.
-- [ ] Confirm a recognizable game picture, then verify a representative gameplay loop.
+- [x] Verify native graphics completion delivery and resumption of stage loading.
+- [x] Identify the graphics completion wait after disc reads stop. Correct byte order in the Wii transfer path.
+- [x] Identify the first nonuniform picture. Run 37 captured only three nonblack pixels during startup.
+- [x] Identify the first recognizable interface in a private Wii-target capture. Run 39 showed a memory-card prompt with scrambled letters.
+- [x] Verify readable prompt text in the Wii runner’s source image after correcting GS memory byte order in run 40.
+- [ ] Verify a change of selection and an input-driven transition using the controller bridge.
+- [ ] Verify a representative gameplay loop.
 - [x] Verify a generated code overlay returned on the Wii target.
 - [x] Test eight independently reusable code banks inside the 17 MiB reservation, collecting traces of nested loads and bank reuse.
 - [x] Use a matching earlier trace to guide placement of blocks missed by static call analysis.
@@ -89,8 +95,11 @@ A source translation or link does not pass a milestone that requires a running n
 ## 6. Performance and graphics — Not started
 
 - [ ] Measure a baseline for each end-to-end supported title.
+- [ ] Measure draw time, blending, framebuffer copies and readbacks on representative scenes. Compare repeated passes with candidate Wii GX implementations and check both image fidelity and frame times.
 - [ ] Profile the Wii build for feasible frame pacing or graphics improvements.
 - [ ] Measure each change and record compatibility effects.
+
+The PS2 graphics chip’s quoted 48 GB/s combines framebuffer and texture traffic inside the chip. [Sony’s breakdown](https://lukasz.dk/files/PS2Optimisations.pdf#page=22) separates those paths. The [Wii memory map](https://wiibrew.org/wiki/Memory_map) distinguishes the embedded framebuffer from main memory. Dividing an internal graphics peak by a main-memory rate cannot predict the cost of a scene. The current software rasterizer also spends CPU time on individual pixels.
 
 ## 7. Converter localization — Main CLI available
 

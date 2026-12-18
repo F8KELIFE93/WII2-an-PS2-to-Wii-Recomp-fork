@@ -5,6 +5,7 @@
 #include "../vif.hpp"
 #include "../vu_micro.hpp"
 
+#include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
 
@@ -231,8 +232,7 @@ void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc, bool path1 = fal
             for (; i < qwc && p.active; ++i) {
                 const std::uint8_t *at = data + static_cast<std::size_t>(i) * 16;
                 if (((p.regs >> (p.reg * 4)) & 0xFu) == 0xEu && ((at[8] >= 0x50 && at[8] <= 0x62) || (at[8] & 0xFEu) == 0x4Cu)) {
-                    std::uint64_t value;
-                    std::memcpy(&value, at, 8);
+                    const auto value = load<std::uint64_t>(at);
                     if (at[8] < 0x50) {
                         if (path1) keep_path1(at[8], value);
                         else gs::frame_set(path, value);
@@ -332,8 +332,7 @@ std::uint32_t packet_length(const std::uint8_t *data, std::uint32_t qwc) {
     std::uint32_t i = 0;
     while (i < qwc) {
         if (!h.left) {
-            std::uint64_t tag;
-            std::memcpy(&tag, data + static_cast<std::size_t>(i) * 16, 8);
+            const auto tag = load<std::uint64_t>(data + static_cast<std::size_t>(i) * 16);
             const std::uint64_t nloop = tag & 0x7FFFu, flg = (tag >> 58) & 3u;
             std::uint64_t nreg = (tag >> 60) & 0xFu;
             if (!nreg) nreg = 16;

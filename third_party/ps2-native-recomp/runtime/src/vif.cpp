@@ -7,6 +7,7 @@
 #include "hw.hpp"
 #include "vu_micro.hpp"
 
+#include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
 
@@ -332,10 +333,9 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
         for (std::uint32_t j = 0; j < Components; ++j) {
             const std::size_t at = static_cast<std::size_t>(n) * Components + j;
             if constexpr (Bits == 32) {
-                std::memcpy(&value[j], bytes + at * 4, 4);
+                value[j] = load<std::uint32_t>(bytes + at * 4);
             } else if constexpr (Bits == 16) {
-                std::uint16_t h;
-                std::memcpy(&h, bytes + at * 2, 2);
+                const auto h = load<std::uint16_t>(bytes + at * 2);
                 value[j] = Usn ? h : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(h)));
             } else {
                 value[j] = Usn ? bytes[at] : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(bytes[at])));
@@ -359,7 +359,7 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
                 row[j] = value[j];
             }
         }
-        std::memcpy(mem + (addr & mask) * 16, value, 16);
+        for (unsigned j = 0; j < 4; ++j) store(mem + (addr & mask) * 16 + j * 4, value[j]);
         ++addr;
         if (++cycle >= wl) {
             addr += skip;
@@ -413,7 +413,7 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c
     std::size_t bit_pos = 0;
     auto read_element = [&]() -> std::uint32_t {
         const std::size_t word = bit_pos / 32, shift = bit_pos % 32;
-        std::uint32_t raw = data[word] >> shift;
+        std::uint32_t raw = load<std::uint32_t>(data + word) >> shift;
         if (bits < 32) raw &= (1u << bits) - 1u;
         bit_pos += bits;
         if (bits == 16) return usn ? raw : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(raw)));
@@ -457,7 +457,7 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c
             else if (u.mode == 2) { out = value[j] + u.row[j]; u.row[j] = out; }
             else if (u.mode == 3) { out = value[j]; u.row[j] = out; }
             else out = value[j];
-            std::memcpy(q + j * 4, &out, 4);
+            store(q + j * 4, out);
         }
         ++addr;
         ++cycle;
@@ -530,9 +530,12 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &
     case 0x10: case 0x11: case 0x13: break;
     case 0x14: case 0x15: run_vu(unit, imm * 8u, c); break;
     case 0x17: run_vu(unit, c.dry ? 0u : vu::tpc(unit), c); break;
-    case 0x20: u.mask = data[0]; break;
-    case 0x30: std::memcpy(u.row, data, 16); break;
-    case 0x31: std::memcpy(u.col, data, 16); break;
+    case 0x20: u.mask = load<std::uint32_t>(data); break;
+    case 0x30: case 0x31: {
+        auto *regs = op == 0x30 ? u.row : u.col;
+        for (unsigned j = 0; j < 4; ++j) regs[j] = load<std::uint32_t>(data + j);
+        break;
+    }
     case 0x4A: {
         if (c.dry) break;
         std::uint8_t *code = unit ? g_vu1_code : g_vu0_code;
@@ -597,7 +600,9 @@ std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::ui
     History &h = g_hist[side ? 2 : unit];
     std::size_t pos = 0;
     while (pos < count && !u.stalled) {
-        const std::uint32_t cmd = words[pos];
+        // Keep pending words, MPG bytes and DIRECT payloads in guest order.
+        // Decode only the scalar command and register fields consumed here.
+        const auto cmd = load<std::uint32_t>(words + pos);
         const std::size_t start = pos + 1;
         const std::uint32_t need = data_words(cmd, u);
         if (start + need > count) {
@@ -621,7 +626,7 @@ void process(int unit) {
 // (whole quadwords of it before them).
 bool waits_for_direct(const Unit &u, std::uint32_t qwc) {
     if (u.stalled || u.pending.empty()) return false;
-    const std::uint32_t cmd = u.pending[0], op = (cmd >> 24) & 0x7Fu;
+    const std::uint32_t cmd = load<std::uint32_t>(u.pending.data()), op = (cmd >> 24) & 0x7Fu;
     const std::size_t before = u.pending.size() - 1;
     return (op == 0x50 || op == 0x51) && before % 4 == 0 && data_words(cmd, u) == before + static_cast<std::size_t>(qwc) * 4;
 }
@@ -629,7 +634,7 @@ bool waits_for_direct(const Unit &u, std::uint32_t qwc) {
 // Runs that DIRECT with its last quadwords given apart, as run() would with all of them in the stream.
 void finish_direct(int unit, Unit &u, const Tail &tail, const Ctx &c) {
     History &h = g_hist[hist_index(unit)];
-    const std::uint32_t cmd = u.pending[0];
+    const auto cmd = load<std::uint32_t>(u.pending.data());
     h.received += static_cast<std::uint64_t>(tail.qwc) * 4;
     h.last[h.head++ & 7u] = {cmd, data_words(cmd, u), h.received - u.pending.size() - static_cast<std::uint64_t>(tail.qwc) * 4};
     execute(unit, cmd, u.pending.data() + 1, c, &tail);
