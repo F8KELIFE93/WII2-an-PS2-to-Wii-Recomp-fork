@@ -16,7 +16,7 @@ The Wii output must execute translated PowerPC code. A PS2 interpreter or emulat
 - Host-side tools can inspect and relocate supported IRX modules, translate reachable EE and IOP instructions into generated C++, and compile generated units for Wii PowerPC.
 - A Wii input bridge exposes prototypes for IR aiming, MotionPlus gyro data, Nunchuk, Classic Controller, GameCube controllers, Balance Board, and Zapper-style trigger input.
 - A native Wii runner and portions of the runtime are in development. Dynamic code discovery, required PS2 services, graphics, audio, storage, and accessory behavior are incomplete.
-- The Wii runner has copied frames to the display buffer. A recognizable game image, an interactive gameplay loop and working controller mappings remain unverified.
+- A private 512×448 source capture from the Wii runner shows a readable memory-card prompt. An interactive gameplay loop and working gameplay controls remain unverified.
 
 Compatibility is not claimed for any complete game today. Unsupported formats and instructions should be reported clearly. Future compatibility work should stay in the shared core where possible and use optional per-title adapters only where needed.
 
@@ -72,7 +72,7 @@ Use `python -m tools.wii_probe compare-loads D:\work\run-01 D:\work\run-02` to c
 
 Add `--input-profile PATH` to the stage command to select [per-title Wii controls](wii-input/README.md#per-title-controls). Profile selection, sensor observations and verified gameplay are separate checks.
 
-The report separates a display request from a successful copy to the Wii framebuffer. A single-color image still counts as a copy. Diagnostic builds attempt to save the first source image with different RGB values as `first.bmp`. Check it visually before drawing conclusions about rendering. Keep this image, execution traces, recordings and build outputs private. See the [build handoff](PROJECT_HANDOFF.md) for using a matching report to guide code placement.
+The report separates a display request from a successful copy to the Wii framebuffer. A single-color image still counts as a copy. Diagnostic builds attempt to save the first source image with different RGB values as `first.bmp`. Add `--picture-interval 18` to the stage command to [capture later pictures](PROJECT_HANDOFF.md#graphics-completion-and-private-pictures). Check them visually before drawing conclusions about rendering. Keep images, execution traces, recordings and build outputs private. See the [build handoff](PROJECT_HANDOFF.md) for using a matching report to guide code placement.
 
 Only use software and files you are authorized to examine. This repository contains no game images, BIOS, NAND, extracted game data, or generated game-specific binaries. Keep those files and all conversion outputs outside the repository.
 

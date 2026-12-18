@@ -4,6 +4,7 @@
 #include "vif.hpp"
 #include "vu_micro.hpp"
 #include "ps2/generated.hpp"
+#include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 #include "ps2/vu_ops.hpp"
 
@@ -79,8 +80,9 @@ void start_vu1(std::uint32_t address) {
     if (gs::queue::vu_active()) {
         // VU1 runs on its own thread and takes its work from the VIF1 queue, so the start goes through
         // it as a MSCAL (which also latches TOP/ITOP, unlike the real start).
-        alignas(16) const std::uint32_t mscal[4] = {(0x14u << 24) | address, 0, 0, 0};
-        vif::transfer(1, reinterpret_cast<const std::uint8_t *>(mscal), 1);
+        alignas(16) std::uint8_t mscal[16]{};
+        store<std::uint32_t>(mscal, (0x14u << 24) | address);
+        vif::transfer(1, mscal, 1);
         return;
     }
     // The EE writes the microprogram memory directly, which the VIF's MPG upload would have announced.

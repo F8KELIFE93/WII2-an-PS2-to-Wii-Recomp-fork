@@ -12,6 +12,15 @@ from tools import wii_probe as probe
 
 
 class ProbeTests(unittest.TestCase):
+    def test_finish_write_counters_are_independent_of_visible_frames(self):
+        trace = (b"gs_finish copy=12 writes=0\ngs_finish copy=13 writes=4294967297\n"
+                 b"gs_finish copy=14 writes=")
+        report = probe.trace_summary(trace)
+        self.assertEqual(report["finish_samples"],
+                         [{"copy": 12, "writes": 0}, {"copy": 13, "writes": 4294967297}])
+        self.assertFalse(report["framebuffer_copy_observed"])
+        self.assertEqual(probe.trace_summary(b"")["finish_samples"], [])
+
     def test_snapshot_request_is_bounded_and_big_endian(self):
         self.assertEqual(probe.snapshot_request([48, 16]), struct.pack(">4I", 16, 48, 0, 0))
         for frames in ([], [0], [-16], [1], [1000000], [32, 32], [16, 32, 48, 64, 80]):
@@ -58,6 +67,9 @@ class ProbeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "matching disc"):
                 probe.compare_loads(a, b)
             (b / "staged.json").write_text(json.dumps({**staged, "EEFRAMES.BIN": "e" * 64}))
+            with self.assertRaisesRegex(ValueError, "matching disc"):
+                probe.compare_loads(a, b)
+            (b / "staged.json").write_text(json.dumps({**staged, "PICTURES.BIN": "e" * 64}))
             with self.assertRaisesRegex(ValueError, "matching disc"):
                 probe.compare_loads(a, b)
             export(b, "b", 32, dispatch=18)
@@ -210,6 +222,22 @@ class ProbeTests(unittest.TestCase):
         self.assertTrue(probe.picture_info(data)["nonuniform"])
         with self.assertRaises(ValueError):
             probe.picture_info(data[:-1])
+
+    def test_followup_pictures_keep_their_copy_number_and_ignore_bad_paths(self):
+        data = bytearray(70)
+        data[:2] = b"BM"
+        struct.pack_into("<I4xIIIIHHI", data, 2, len(data), 54, 40, 2, 2, 1, 24, 0)
+        data[54] = 255
+        entries = {"fr000017.bmp": (1, 70, False), "fr000012.bmp": (2, 63, False),
+                   "../fr000014.bmp": (3, 70, False)}
+        report = {}
+        with tempfile.TemporaryDirectory() as output:
+            probe.followup_pictures(entries, lambda start, size, limit: data[:size], report, Path(output))
+            self.assertEqual([p.name for p in Path(output).iterdir()], ["fr000017.bmp"])
+            self.assertEqual(report["followup_pictures"][0]["copy"], 17)
+            self.assertIn("fr000012.bmp", report["picture_errors"])
+        with self.assertRaisesRegex(ValueError, "Too many"):
+            probe.followup_pictures({f"fr{i:06d}.bmp": () for i in range(17)}, None, {}, None)
 
     def test_eviction_samples_exclude_empty_banks(self):
         summary = probe.trace_summary(
