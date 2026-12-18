@@ -2,7 +2,7 @@
 
 ## Shadow of the Colossus, US release (SCUS-97472)
 
-**Experimental native diagnostic only.** Tested on 2026-12-16 and 2026-12-17 from an authorized local ISO. The reference system was Dolphin running the generated Wii DOL, with a private FAT32 image, original disc copy, generated PPC code and isolated settings. No retail hardware test has been performed.
+**Experimental native diagnostic only.** Tests began on 2026-12-16 from an authorized local ISO. The reference system was Dolphin running the generated Wii DOL, with a private FAT32 image, original disc copy, generated PPC code and isolated settings. No retail hardware test has been performed. See the [glossary](GLOSSARY.md#reports) for diagnostic terms.
 
 | Stage | Evidence |
 | --- | --- |
@@ -12,7 +12,7 @@
 | Loaded native code | The overlay loader checked file size and CRC, loaded executable PPC code and recorded a return from unit 2, entry 171, at Wii address 0x92320704. |
 | Controls | The Wii diagnostic loaded a per-title IR profile and reported a Remote connection. No valid IR point or verified gameplay mapping has been demonstrated. |
 | Stability, saves and audio | No representative gameplay, sustained stability, saving or audio verification. |
-| Performance and graphics | Verified a 640×448 framebuffer copy. No confirmed game picture or gameplay baseline. Guest timing counters do not measure rendered FPS. |
+| Performance and graphics | A 512×448 source capture shows a readable memory-card prompt in run 40. No gameplay baseline. Guest timing counters do not measure rendered FPS. |
 
 ### Reproduction history
 
@@ -123,3 +123,15 @@ Offline correlation of that sleep return address against the manager module yiel
 Runs 35 and 36 used DOL `c8d2274a97a39cec0dc3e1606b0b52a0bfa0c921fec2dca9e3be4b69e0f6a02e` and index `353c9608c1bdddd32f58ce80275aa430b4d59957b6882fc9858020e60d09bc30`. Run 35 ended at guest vertical blank 167 after 450 seconds, before any requested snapshot. Run 36 reached 742 vertical blanks and 737 framebuffer copies in 1,060 seconds. Both passed the vector check. Neither captured a nonuniform picture.
 
 The private memory samples at 176 and 192 showed work in progress. At 208 and 272 there was no active request and all five queues were empty. The previous request had a completion marker. Both the entry and the sleep return address of thread 11 resolved to the inferred module base at 272. A separate stage script was waiting for three graphics completions. The registered callback's counter was zero at all four samples. The Wii runtime read DMA headers and VIF commands in host byte order, which misread a transfer referencing a graphics completion packet. Verify the correction in a separate native build.
+
+Run 37 used DOL `402cc7bba0f44424fae1ea52b7ea677e9caa6b3c7e3ddfcd628f4df1b7465cc6` and index `70331fa62fc9dd7b6200fa81f37c80d5e4b4bd22d40209c63fd69a7450d82103`. The runtime decoded little-endian DMA, VIF and GIF fields while preserving raw bytes for forwarding. No scheduler override or game patch was used. The 670-second Wii test reached 277 guest vertical blanks and 272 framebuffer copies. The vector check passed. No explicit stop occurred.
+
+The completion counter reached 125 at guest vertical blank 192, 141 at 208 and 205 at 272. The stage flag reached its completed state by 272. Disc reads rose from 197 to 220 with no short reads. At copy 258 the runner recorded 149 draws, 53 textured, and 277 cumulative FINISH writes. The first nonuniform 512×448 image contained only three nonblack pixels. It was insufficient to identify a screen. Code traffic also increased with the new workload, from 569 loads at 256 to 825 at 272.
+
+Runs 38 and 39 used DOL `637ee0db3535474e9c0d3ee849bda41439122d74a2d097c9f46baccee1c1d243` and index `3ecae7d4a3058f517ef9a3f5e85e8381e5082f9b6c74c12820aff741a7341751`. Both passed the vector check. Run 38 reached 344 guest vertical blanks and 339 copies. A six-copy capture interval showed a small loading indicator near the lower right. All 16 follow-up captures were used by copy 119.
+
+Run 39 increased the interval to 20 copies and reached 397 guest vertical blanks and 392 copies. Copy 243 showed the indicator. Copy 263 was the first retained picture with an identifiable memory-card prompt. The text was scrambled in all five prompt samples. At guest vertical blank 384 there were 220 disc reads, zero short reads and 2,617 overlay loads.
+
+**First readable interface, 2026-12-18.** Run 40 used DOL `ef25b38977acb8fea6644dddcf06ac187fa5f63d72dc3d73cb2d7bd15e1302cd` and index `a4963314f5a44f4b35e54bc901ed31cfd5385fae50e98d6fb59e46a8a3939139`. The runtime preserved PS2 byte order in shared graphics memory, including when texture indices and wider pixels use the same bytes. The strict build linked 606 native overlays. The 1,050-second diagnostic reached 334 guest vertical blanks and 329 copies. The vector check passed and no explicit stop was recorded. At guest vertical blank 320 there were 220 disc reads, no short reads and 1,593 overlay loads.
+
+With an 18-copy interval, visual inspection of source copy 311 confirmed a readable missing-memory-card message and two choices. The capture precedes final video output. No choice was exercised. This does not verify a physical Wii display, storage, player input, 3D rendering, sustained speed or gameplay.

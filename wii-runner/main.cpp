@@ -393,15 +393,33 @@ void put_pixel_pair(std::uint8_t *out, std::uint32_t left, std::uint32_t right) 
 }
 
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
-// A private snapshot of the first non-solid source picture supplied to the
-// Wii video output. A blank display or an empty queue cannot produce one.
-void record_picture(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height) {
+// Preserve the first nonuniform picture. A fade can start with only a few
+// pixels, so allow bounded follow-up samples when requested on the test card.
+void record_picture(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height,
+                    std::uint32_t copy) {
     static bool captured = false;
-    if (captured || width > 2048 || height > 2048 || g_root.empty()) return;
+    static unsigned spacing = 0, remaining = 0, last = 0;
+    if (!copy || copy > 999999 || width > 2048 || height > 2048 || g_root.empty()) return;
+    if (captured && (!remaining || copy - last < spacing)) return;
     const auto count = static_cast<std::size_t>(width) * height;
     const auto first = rgba[0] & 0xFFFFFFu;
     if (std::all_of(rgba, rgba + count, [first](std::uint32_t c) { return (c & 0xFFFFFFu) == first; })) return;
+    char name[16] = "first.bmp";
+    if (!captured) {
+        if (auto *config = std::fopen((g_root + "pictures.bin").c_str(), "rb")) {
+            const int interval = std::fgetc(config);
+            if (interval > 0 && std::fgetc(config) == EOF && !std::ferror(config)) {
+                spacing = static_cast<unsigned>(interval);
+                remaining = 16;
+            }
+            std::fclose(config);
+        }
+    } else {
+        std::snprintf(name, sizeof name, "fr%06u.bmp", copy);
+        --remaining;
+    }
     captured = true;
+    last = copy;
     const auto stride = (3u * width + 3u) & ~3u;
     std::uint8_t header[54] = {'B', 'M'};
     const auto put = [&](unsigned offset, std::uint32_t word) {
@@ -414,7 +432,7 @@ void record_picture(const std::uint32_t *rgba, std::uint32_t width, std::uint32_
     put(22, height);
     put(26, 1u | (24u << 16));
     put(34, stride * height);
-    std::FILE *file = std::fopen((g_root + "first.bmp").c_str(), "wb");
+    std::FILE *file = std::fopen((g_root + name).c_str(), "wb");
     if (!file) {
         trace_stage("picture_capture_open_failed");
         return;
@@ -839,7 +857,7 @@ int main(int, char **) {
                           static_cast<unsigned>(pixels[0] & 0xffffffu));
             trace_stage(line);
         }
-        record_picture(pixels, width, height);
+        record_picture(pixels, width, height, rendered_frames);
 #endif
     };
     while (!g_game_done.load(std::memory_order_acquire)) {

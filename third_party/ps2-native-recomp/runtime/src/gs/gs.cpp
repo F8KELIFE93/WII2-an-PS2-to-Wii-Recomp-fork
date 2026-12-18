@@ -200,15 +200,13 @@ void build_tables() {
 
 std::uint32_t wrap(std::uint32_t a) { return a & (kMemorySize - 1); }
 
+// An upload may write 32-bit pixels that a later draw samples as 8- or
+// 4-bit palette indices. All views must share the GS byte order.
 template <typename T>
-T get(std::uint32_t a) {
-    T v;
-    std::memcpy(&v, g_memory + wrap(a), sizeof v);
-    return v;
-}
+T get(std::uint32_t a) { return load<T>(g_memory + wrap(a)); }
 
 template <typename T>
-void put(std::uint32_t a, T v) { std::memcpy(g_memory + wrap(a), &v, sizeof v); }
+void put(std::uint32_t a, T v) { store<T>(g_memory + wrap(a), v); }
 
 std::uint32_t page_address(std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y, std::uint32_t pw, std::uint32_t ph) {
     const std::uint32_t per_row = std::max<std::uint32_t>(1, bw * 64 / pw);
@@ -367,7 +365,9 @@ void feed_image(const std::uint8_t *data, std::size_t bytes) {
     for (std::size_t bit = 0; bit + bits <= bytes * 8 && g_transfer.active; bit += bits) {
         std::uint32_t v = 0;
         if (bits == 4) v = (data[bit / 8] >> (bit & 4)) & 15u;
-        else std::memcpy(&v, data + bit / 8, bits / 8);
+        else if (bits == 8) v = data[bit / 8];
+        else if (bits == 16) v = load<std::uint16_t>(data + bit / 8);
+        else if (bits == 32) v = load<std::uint32_t>(data + bit / 8);
         transfer_pixel(v);
     }
 }
@@ -1008,9 +1008,12 @@ void write(std::uint32_t reg, std::uint64_t value) {
         else if ((value & 3u) == 2) { if (cpu_raster()) local_copy(); }
         else if ((value & 3u) == 1) g_transfer.active = true;
         break;
-    case 0x54:
-        feed_image(reinterpret_cast<const std::uint8_t *>(&value), 8);
+    case 0x54: {
+        std::uint8_t bytes[8];
+        store(bytes, value);
+        feed_image(bytes, 8);
         break;
+    }
     case 0x60: case 0x61: case 0x62:
         if (!queue::active() && !g_path1_drawing) signal(reg, value);
         break;
@@ -1323,7 +1326,9 @@ void decode_rect(std::uint64_t buf, std::uint64_t pos, std::uint64_t reg, std::u
     const std::uint32_t step = bits_per_pixel(spsm) / 8;
     for (std::uint32_t i = 0; (i + 1) * step <= bytes; ++i) {
         const std::uint32_t v = read_pixel(spsm, sbp, sbw, (ssax + i % rrw) & 0x7FFu, (ssay + i / rrw) & 0x7FFu);
-        std::memcpy(out + static_cast<std::size_t>(i) * step, &v, step);
+        auto *dst = out + static_cast<std::size_t>(i) * step;
+        if (step == 2) store<std::uint16_t>(dst, static_cast<std::uint16_t>(v));
+        else store<std::uint32_t>(dst, v);
     }
 }
 
@@ -1765,7 +1770,9 @@ void render_read_image(std::uint8_t *data, std::uint32_t qwords) {
     for (std::size_t bit = 0; bit + bits <= bytes * 8 && g_transfer.active; bit += bits) {
         const std::uint32_t v = next();
         if (bits == 4) data[bit / 8] |= static_cast<std::uint8_t>((v & 15u) << (bit & 4));
-        else std::memcpy(data + bit / 8, &v, bits / 8);
+        else if (bits == 8) data[bit / 8] = static_cast<std::uint8_t>(v);
+        else if (bits == 16) store<std::uint16_t>(data + bit / 8, static_cast<std::uint16_t>(v));
+        else if (bits == 32) store<std::uint32_t>(data + bit / 8, v);
     }
 }
 
@@ -1937,6 +1944,9 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
             "gs_sample copy=%u draws=%u textured=%u last_type=%u target=%u target_psm=%u mask=%08X circuit=%d display=%u display_psm=%u",
             sample.copies, sample.draws, sample.textured, sample.type, sample.target,
             sample.format, sample.mask, circuit + 1, fbp, psm);
+        ps2wii_trace_stage(line);
+        std::snprintf(line, sizeof line, "gs_finish copy=%u writes=%llu", sample.copies,
+                      static_cast<unsigned long long>(g_writes[0x61]));
         ps2wii_trace_stage(line);
     }
     sample.previous_draws = sample.draws;

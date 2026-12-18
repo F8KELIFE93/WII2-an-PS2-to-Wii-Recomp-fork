@@ -86,6 +86,14 @@ Recent thread samples include entry and return addresses, pending wakes and the 
 
 Every 16 guest vertical blanks, `semaphores` lists valid semaphore IDs with activity or queued waiters, including the last callers of WaitSema and SignalSema. The per-ID counters cover the interval and can span ID reuse. The thread list also includes workers which never became runnable. Every 32 vertical blanks, `services` includes private IOP thread and SIF reports. A rolling trace may contain only part of a report.
 
+### Graphics completion and private pictures
+
+To reproduce the run 40 capture, use the strict 4 KiB layout with 606 separate native blocks, 209 banks and reuse collection disabled. Stage with `--picture-interval 18 --ee-frames 304`. Allow the diagnostic to reach at least 311 copies. In the export inspect the prompt and its selection marker visually. The observed 1,050-second time limit is specific to one machine and workload. Keep the captures private.
+
+The `finish_samples` entries record cumulative GS FINISH register writes at the given framebuffer copy. They are independent of the game's interrupt callback and any visible change. Use a private snapshot to check the callback's state when investigating a wait.
+
+The default capture is the first source image with any RGB variation. Even a few pixels qualify. To inspect a fade, add `--picture-interval 6` to `wii_probe stage`. The runner preserves `first.bmp` and saves up to 16 more nonuniform pictures separated by at least six framebuffer copies. The interval can range from 1 to 255. In the private export, the number in `frNNNNNN.bmp` is the copy number. Inspect `followup_pictures` for dimensions and digests. Review the images visually before claiming a recognizable screen. Keep every capture outside Git.
+
 ### Private EE snapshots
 
 To compare work queues before and after a transition, append `--ee-frames 176 192 208 272` to the `wii_probe stage` command. Choose up to four distinct positive guest vertical blanks divisible by 16 and below one million. Run the generated Wii executable, close Dolphin and use `inspect --summary --output` as usual. Snapshots are disabled by default. Allow 33 MiB each, plus free space for the other recordings. Writing to the test card can alter host timing. Avoid using these runs as performance benchmarks.

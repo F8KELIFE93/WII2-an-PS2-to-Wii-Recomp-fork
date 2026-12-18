@@ -177,7 +177,8 @@ def snapshot_info(data, frame):
             "threads": threads}
 
 
-def stage(folder: Path, build: Path, verify_disc=False, input_profile: Path | None = None, ee_frames=()):
+def stage(folder: Path, build: Path, verify_disc=False, input_profile: Path | None = None,
+          ee_frames=(), picture_interval=None):
     """Reset a disposable card's filesystem, preserving only the verified disc extent."""
     info = json.loads((folder / "disc.json").read_text(encoding="utf-8"))
     size = info["size"]
@@ -197,6 +198,12 @@ def stage(folder: Path, build: Path, verify_disc=False, input_profile: Path | No
         if b"eeframes.bin" not in dol.read_bytes():
             raise ValueError("Rebuild the diagnostic with EE snapshot support")
         files["EEFRAMES.BIN"] = snapshot_request(ee_frames)
+    if picture_interval is not None:
+        if not 1 <= picture_interval <= 255:
+            raise ValueError("Picture interval must be between 1 and 255 framebuffer copies")
+        if b"pictures.bin" not in dol.read_bytes():
+            raise ValueError("Rebuild the diagnostic with picture sampling support")
+        files["PICTURES.BIN"] = bytes([picture_interval])
     for name, field in (("GAME.ELF", "elf_sha256"), ("BOOT.TXT", "boot_sha256")):
         if hashlib.sha256(files[name].read_bytes()).hexdigest() != info[field]:
             raise ValueError(f"{name} changed since initialization")
@@ -241,8 +248,10 @@ def stage(folder: Path, build: Path, verify_disc=False, input_profile: Path | No
             stem, ext = name.split(".")
             app += short_entry(f"{stem:8}{ext:3}", first, length)
     bank_dir = allocate(96 + len(banks))
-    if ee_frames and (LIMIT - cursor) * CLUSTER < (len(ee_frames) * 33 + 8) << 20:
-        raise ValueError("Insufficient scratch space for requested EE snapshots")
+    if ee_frames or picture_interval:
+        required = len(ee_frames) * 33 + (17 if picture_interval else 1) * 13 + 8
+        if (LIMIT - cursor) * CLUSTER < required << 20:
+            raise ValueError("Insufficient scratch space for diagnostic captures")
     banks = short_entry(".          ", bank_dir) + short_entry("..         ", 4) + banks
     app += short_entry("OVERLAYS   ", bank_dir)
     dirs = {2: short_entry("APPS       ", 3),
@@ -501,6 +510,8 @@ def trace_summary(trace: bytes):
         "input_profile": input_observation(lines),
         "execution_windows": list(execution_windows(lines)),
         "draw_samples": list(draw_samples(lines)),
+        "finish_samples": [{"copy": int(m[1]), "writes": int(m[2])} for line in lines
+                           if (m := re.fullmatch(r"gs_finish copy=(\d+) writes=(\d+)", line))],
         "runner_boot_observed": "boot_complete" in lines,
         "vector_call_masks_passed": "vector_call_masks_passed" in lines,
         "static_dispatch_observed": any(line.startswith("ee_static_dispatch_pc_") for line in lines),
@@ -545,6 +556,23 @@ def picture_info(data: bytes):
     return {"width": width, "height": height, "nonuniform": varied, "sha256": hashlib.sha256(data).hexdigest()}
 
 
+def followup_pictures(entries, read, observations, output):
+    names = sorted(name for name in entries if re.fullmatch(r"fr[0-9]{6}\.bmp", name))
+    if len(names) > 16:
+        raise ValueError("Too many follow-up pictures")
+    for name in names:
+        try:
+            data = read(*entries[name][:2], limit=(12 << 20) + 54)
+            info = picture_info(data)
+        except ValueError as exc:
+            observations.setdefault("picture_errors", {})[name] = str(exc)
+            continue
+        observations.setdefault("followup_pictures", []).append(
+            dict(info, file=name, copy=int(name[2:8])))
+        if output:
+            (output / name).write_bytes(data)
+
+
 def latest_trace(entries, read):
     """Pick a finished write. A legacy card has only the unframed log."""
     choices = []
@@ -582,6 +610,8 @@ def compare_loads(before: Path, after: Path):
             hashes.insert(4, staged["CONTROLS.BIN"])
         if "EEFRAMES.BIN" in staged:
             hashes.insert(4, staged["EEFRAMES.BIN"])
+        if "PICTURES.BIN" in staged:
+            hashes.insert(4, staged["PICTURES.BIN"])
         if any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h) for h in hashes):
             raise ValueError(f"Missing or invalid build identity in {folder}")
         by_frame = {}
@@ -698,6 +728,12 @@ def inspect(folder: Path, output: Path | None, summary_only=False):
                     observations["input_error"] = "Wii runner did not confirm loading the staged profile"
         if output:
             output.mkdir(parents=True, exist_ok=False)
+        if "pictures.bin" in entries:
+            request = read(*entries["pictures.bin"][:2])
+            staged = json.loads((folder / "staged.json").read_text(encoding="utf-8"))
+            if len(request) != 1 or not request[0] or hashlib.sha256(request).hexdigest() != staged.get("PICTURES.BIN"):
+                raise ValueError("Picture sample request differs from staged settings")
+            followup_pictures(entries, read, observations, output)
         if "eeframes.bin" in entries:
             request = read(*entries["eeframes.bin"][:2])
             staged = json.loads((folder / "staged.json").read_text(encoding="utf-8"))
@@ -769,6 +805,8 @@ def main():
     prepare.add_argument("--input-profile", type=Path, help="title-specific controller JSON for this test")
     prepare.add_argument("--ee-frames", type=int, nargs="+", default=(),
                          help="private EE memory snapshots at up to four guest vertical blanks divisible by 16")
+    prepare.add_argument("--picture-interval", type=int,
+                         help="minimum copies between up to 16 extra nonuniform pictures (1 to 255)")
     test = commands.add_parser("run", help="run a freshly staged Wii DOL with a temporary Dolphin profile")
     test.add_argument("folder", type=Path)
     test.add_argument("build", type=Path)
@@ -796,7 +834,8 @@ def main():
             lock.touch(exist_ok=False)
             try:
                 if args.command == "stage":
-                    stage(args.folder, args.build, args.verify_disc, args.input_profile, args.ee_frames)
+                    stage(args.folder, args.build, args.verify_disc, args.input_profile, args.ee_frames,
+                          args.picture_interval)
                 elif args.command == "run":
                     run(args.folder, args.build, args.dolphin, args.seconds)
                 else:

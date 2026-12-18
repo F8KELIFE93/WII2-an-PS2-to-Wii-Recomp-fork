@@ -22,3 +22,11 @@ WebGPU renderer and dynamic host compiler are excluded from this conversion
 path. Upstream comments describe upstream experiments and do not establish
 title support on Wii. See the [compatibility report](../../COMPATIBILITY.md)
 for verified Wii results.
+
+The Wii port also decodes DMA tags, VIF commands, GIF packet lengths, register
+payloads and selected image uploads in guest byte order. Keep forwarded packet
+bytes unchanged. Convert scalar fields at the point of use. Preserve guest
+byte order in GS memory so wider pixel uploads and narrower indexed texture
+reads see the same bytes. The strict Wii
+diagnostic can record private EE snapshots and graphics completion counters.
+These changes do not establish full vector processor or graphics compatibility.

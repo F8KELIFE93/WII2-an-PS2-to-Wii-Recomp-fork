@@ -305,8 +305,7 @@ void run_from_spr_chain() {
         if (cnts) stall_at = c.madr, stall_moves = true;
     }
     for (int guard = 0; !end && guard < 1'000'000; ++guard) {
-        std::uint64_t tag;
-        std::memcpy(&tag, g_spr + (c.sadr & (kScratchpadSize - 1)), 8);
+        const auto tag = load<std::uint64_t>(g_spr + (c.sadr & (kScratchpadSize - 1)));
         c.sadr = (c.sadr + 16) & (kScratchpadSize - 1);
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
         const std::uint32_t qwc = static_cast<std::uint32_t>(tag) & 0xFFFFu;
@@ -443,8 +442,9 @@ void run_chain(int ch) {
             return;
         }
         const std::uint8_t *tagp = source(c.tadr);
-        std::uint64_t tag;
-        std::memcpy(&tag, tagp, 8);
+        // DMA tags are little-endian. Forward the payload unchanged, including
+        // the two upper tag words that may span a pending VIF command.
+        const auto tag = load<std::uint64_t>(tagp);
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
         const std::uint32_t qwc = static_cast<std::uint32_t>(tag) & 0xFFFFu;
         const std::uint32_t id = static_cast<std::uint32_t>(tag >> 28) & 7u;
@@ -599,8 +599,7 @@ bool ipu_pull(std::uint8_t *qword) {
             finish(4);
             return false;
         }
-        std::uint64_t tag;
-        std::memcpy(&tag, source(c.tadr), 8);
+        const auto tag = load<std::uint64_t>(source(c.tadr));
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
         const std::uint32_t qwc = static_cast<std::uint32_t>(tag) & 0xFFFFu;
         const std::uint32_t id = static_cast<std::uint32_t>(tag >> 28) & 7u;
