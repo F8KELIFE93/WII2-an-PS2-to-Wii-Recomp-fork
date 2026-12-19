@@ -19,8 +19,9 @@ class CatalogTests(unittest.TestCase):
         self.built = Path(directory.name) / "translated.json"
 
     def test_export_every_message_roundtrips_and_matches_arguments(self):
-        localize.build(self.source)
-        localize.build(self.built, self.source)
+        cli = [sys.executable, "-m", "tools.localize"]
+        subprocess.run([*cli, "export", self.source], check=True)
+        subprocess.run([*cli, "build", self.source, self.built], check=True)
         self.assertEqual(self.built.read_bytes(), self.source.read_bytes())
         messages = localize.read_catalog(self.built)
         self.assertIn("path to a raw ISO-9660 image", messages)

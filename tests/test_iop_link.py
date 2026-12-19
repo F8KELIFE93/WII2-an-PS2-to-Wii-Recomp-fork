@@ -1,5 +1,7 @@
 """Synthetic IRX and IOP inputs. No disc or Wii toolchain required."""
 
+from contextlib import redirect_stderr
+import io
 import json
 from pathlib import Path
 import struct
@@ -10,6 +12,20 @@ from tools.ioprecomp import ioprecomp, link_irx
 
 
 class LinkTests(unittest.TestCase):
+    def test_unsupported_delay_slot_stops_strict_translation(self):
+        ram = bytearray(ioprecomp.RAM_BYTES)
+        struct.pack_into("<II", ram, 0x1000, 0x03E00008, 0xF8000000)  # JR, unsupported op 62
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = Path(tmp) / "bad-delay.bin"
+            output = Path(tmp) / "generated"
+            snapshot.write_bytes(ioprecomp.MAGIC + struct.pack("<III", 1, 0x1000, len(ram)) + ram)
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                status = ioprecomp.main(["--strict-aot", str(snapshot), str(output)])
+            self.assertEqual(status, 2)
+            self.assertIn("unsupported R3000 primary opcode", stderr.getvalue())
+            self.assertFalse((output / "ioprecomp.strict-aot").exists())
+
     def module(self):
         return dict(name="test", path="test.irx", version=1, image=bytearray(128),
                     relative_entry=0, relocations=[], code_ranges=[(0, 96)])
