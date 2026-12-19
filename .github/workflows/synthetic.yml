@@ -1,4 +1,4 @@
-name: Synthetic checks
+name: PS2-to-Wii verification
 
 on:
   push:
@@ -14,40 +14,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  checks:
-    name: Converter, runtime and localization (synthetic)
+  converter:
+    name: Disc intake and converter pipeline
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Explain what this run covers
+      - name: Inspect and extract a synthetic disc, validate build inputs and reject unsupported code
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
-          ### Synthetic checks
+          ### Disc intake and converter pipeline
 
-          | Check | What it covers |
-          | --- | --- |
-          | Python | Build steps, module linking, code placement, input profiles, diagnostics and translations |
-          | C++20 | Controller mappings, code lookup and reuse, activity counters and trace history |
-          | English catalog | Export and reimport must preserve every byte |
+          - Inspect a generated ISO, select the boot ELF and extract it byte for byte. Reject bad disc extents, incompatible executables and invalid load segments.
+          - Check module relocation, code placement and strict rejection of an unsupported IOP delay slot.
+          - Validate controller profiles, diagnostic reports and the CLI translation catalog.
 
-          The checks use generated examples and a host compiler. They do not build a Wii game or verify gameplay, performance or physical controllers.
+          Reproduce with `python3 -m tools.check --suite converter`. Inputs are synthetic. Build orchestration tests use stand-ins for the Wii SDK.
           SUMMARY
-      - name: Run Python and C++20 tests and round-trip the English catalog
-        run: python3 -m tools.check --cxx g++
+          python3 -m tools.check --suite converter
 
-  # Keep the existing required check until the branch rule uses the new job name.
-  # Run even after a failure so a skipped dependency cannot report a passing gate.
-  test:
-    needs: checks
-    if: always()
+  runtime:
+    name: Compiled IOP code and Wii runtime (host)
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    permissions: {}
+    timeout-minutes: 10
     steps:
-      - name: Forward the synthetic check result to branch protection
-        env:
-          RESULT: ${{ needs.checks.result }}
-        run: test "$RESULT" = success
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Translate, compile and execute an IOP program and exercise Wii runtime helpers
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          ### Compiled IOP code and Wii runtime
+
+          - Translate a five-instruction PS2 input/output processor program to C++, compile it and run both branch paths.
+          - Check delay slots, return addresses, signed arithmetic, the zero register and instruction budgets.
+          - Exercise code lookup and reuse, controller mappings, diagnostic counters, trace retention and VU recording names.
+
+          Reproduce with `python3 -m tools.check --suite runtime --cxx g++`. These programs run on the host. Wii hardware, real games, physical controls and frame rates require separate verification.
+          SUMMARY
+          python3 -m tools.check --suite runtime --cxx g++
