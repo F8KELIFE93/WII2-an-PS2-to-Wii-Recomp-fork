@@ -24,6 +24,30 @@ def converter_checks(run):
     print(counts[-1].decode("ascii"), flush=True)
 
 
+def ee_pipeline(run, temp, cxx):
+    print("Build the EE translator and recompile the synthetic boot ELF", flush=True)
+    native = ROOT / "third_party/ps2-native-recomp"
+    suffix = ".exe" if os.name == "nt" else ""
+    compiler = temp / ("eerecomp" + suffix)
+    # Match tools/eerecomp/CMakeLists.txt without requiring CMake or a Wii SDK.
+    sources = ("main", "analysis", "codegen", "eerecomp_gen", "elf", "r5900", "snr2")
+    run(cxx, "-std=c++20", "-I", native / "runtime/include", "-I", native / "runtime/src",
+        "-I", native / "recomp", *(native / "recomp" / (s + ".cpp") for s in sources),
+        native / "runtime/src/os.cpp", "-o", compiler, *(["-lshell32"] if os.name == "nt" else []))
+
+    iso, workspace, generated = temp / "ee.iso", temp / "workspace", temp / "ee-generated"
+    run(sys.executable, "tests/ee_disc.py", iso)
+    run(sys.executable, "ps2wii.py", "scaffold", iso, "-o", workspace)
+    run(compiler, workspace / "assets/game.elf", "--ee-unit-kib", "4", "--out", generated)
+    print("Compile and execute the translated EE branch and return paths", flush=True)
+    program = temp / ("ee_execution" + suffix)
+    run(cxx, "-std=c++20", "-UNDEBUG", "-DPS2WII_WII=1", "-DPS2WII_STRICT_AOT=1",
+        "-DPS2WII_STATIC_ONLY=1", "-I", native / "runtime/include", "-I", generated,
+        "tests/fixtures/ee_execution.cpp", *sorted(generated.glob("*.cpp")), "-o", program)
+    run(program)
+    print("Passed synthetic disc to compiled EE execution", flush=True)
+
+
 def generated_iop(run, temp):
     # Original R3000 fixture for the project's strict IOP translator.
     # BEQ, delay slot, fall-through, JR and its delay slot.
@@ -78,6 +102,7 @@ def main():
 
         if args.suite in ("converter", "all"):
             converter_checks(run)
+            ee_pipeline(run, temp, args.cxx)
         if args.suite in ("runtime", "all"):
             runtime_checks(run, temp, args.cxx)
 
