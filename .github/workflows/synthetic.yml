@@ -22,18 +22,19 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Inspect and extract a synthetic disc, validate build inputs and reject unsupported code
+      - name: Validate synthetic discs and execute a recompiled PS2 main processor program
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
           ### Disc intake and converter pipeline
 
           - Inspect a generated ISO, select the boot ELF and extract it byte for byte. Reject bad disc extents, incompatible executables and invalid load segments.
+          - Build the Emotion Engine (EE) translator. Compile and execute its output for a synthetic boot ELF, checking 64-bit arithmetic, conditional delay slots and returns.
           - Check module relocation, code placement and strict rejection of an unsupported IOP delay slot.
           - Validate controller profiles, diagnostic reports and the CLI translation catalog.
 
-          Reproduce with `python3 -m tools.check --suite converter`. Inputs are synthetic. Build orchestration tests use stand-ins for the Wii SDK.
+          Reproduce with `python3 -m tools.check --suite converter --cxx g++`. EE code runs on the host. Build orchestration tests use stand-ins for the Wii SDK.
           SUMMARY
-          python3 -m tools.check --suite converter
+          python3 -m tools.check --suite converter --cxx g++
 
   runtime:
     name: Compiled IOP code and Wii runtime (host)

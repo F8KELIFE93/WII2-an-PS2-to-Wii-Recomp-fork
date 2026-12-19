@@ -20,7 +20,7 @@ def record(name, block, size, flags=0):
     return row
 
 
-def image(*, machine=8, file_bytes=4, boot_sector=21):
+def image(*, machine=8, file_bytes=None, boot_sector=21, code=bytes(4)):
     sector = 2048
     data = bytearray(22 * sector)
     pvd = 16 * sector
@@ -33,7 +33,9 @@ def image(*, machine=8, file_bytes=4, boot_sector=21):
     ident = b"\x7fELF\x01\x01\x01" + bytes(9)
     elf = struct.pack("<16sHHIIIIIHHHHHH", ident, 2, machine, 1, 0x100000,
                       52, 0, 0x00920000, 52, 32, 1, 0, 0, 0)
-    elf += struct.pack("<8I", 1, 84, 0x100000, 0x100000, file_bytes, 8, 5, 4) + bytes(4)
+    if file_bytes is None:
+        file_bytes = len(code)
+    elf += struct.pack("<8I", 1, 84, 0x100000, 0x100000, file_bytes, len(code) + 4, 5, 4) + code
     directory = (root + record(b"\x01", 18, sector, 2) +
                  record(b"SYSTEM.CNF;1", 19, len(config)) +
                  record(b"DEMO.ELF;1", boot_sector, len(elf)))
