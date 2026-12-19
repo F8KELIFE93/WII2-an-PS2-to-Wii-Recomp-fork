@@ -85,7 +85,7 @@ void build_formats() {
     for (int c = 0; c < 8; ++c) {
         Fmt &f = g_fmt[c];
         f.pw = dims[c][0], f.ph = dims[c][1], f.bw = dims[c][2], f.bh = dims[c][3];
-        const u32 cols = f.pw / f.bw, rows = f.ph / f.bh;
+        const std::size_t cols = f.pw / f.bw, rows = f.ph / f.bh;
         f.idx.assign(cols * rows, 0);
         for (u32 by = 0; by < rows; ++by)
             for (u32 bx = 0; bx < cols; ++bx) {
