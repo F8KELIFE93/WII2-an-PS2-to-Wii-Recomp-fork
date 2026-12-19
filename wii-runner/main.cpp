@@ -114,7 +114,7 @@ void print_error(const char *message) {
     std::snprintf(trace_message, sizeof trace_message, "fatal_error: %.78s", message ? message : "(null)");
     trace_stage(trace_message);
     flush_trace_file();
-    std::printf("\nPS2Wii: %s\n\n", message);
+    std::printf("\nPS2-to-Wii-Recomp: %s\n\n", message);
     std::printf("Expected files in sd:/apps/ps2wii/ or usb:/apps/ps2wii/:\n");
     std::printf("  game.elf  game.iso  boot.txt\n");
     std::printf("\nPress HOME to return to the Wii Menu.\n");
@@ -166,7 +166,7 @@ void trace_stage(const char *stage) {
     while (g_trace_lock.test_and_set(std::memory_order_acquire)) LWP_YieldThread();
     ++ps2wii_runner_boot_stage;
     std::snprintf(ps2wii_runner_boot_stage_name, sizeof ps2wii_runner_boot_stage_name, "%s", stage);
-    if (!g_boot_complete.load(std::memory_order_relaxed)) std::printf("[PS2Wii stage] %s\n", stage);
+    if (!g_boot_complete.load(std::memory_order_relaxed)) std::printf("[PS2-to-Wii-Recomp stage] %s\n", stage);
     g_trace.append(stage);
     g_trace_lock.clear(std::memory_order_release);
 #else
@@ -191,7 +191,7 @@ void flush_trace_file() {
     std::FILE *file = std::fopen(path, "wb");
     if (!file) {
         g_trace_lock.clear(std::memory_order_release);
-        std::printf("PS2Wii: could not write the diagnostic run trace.\n");
+        std::printf("PS2-to-Wii-Recomp: could not write the diagnostic run trace.\n");
         return;
     }
     std::fprintf(file, "checkpoint_begin %u\n", generation);
@@ -223,7 +223,7 @@ void record_uncompiled_vu(const std::string &name, const std::uint8_t *code, std
                             name.find_first_not_of("0123456789ABCDEFabcdef_.") == std::string::npos;
     const char *unit_dir = size == 4096 ? "vu0-recordings/" : size == 16384 ? "vu1-recordings/" : nullptr;
     if (g_root.empty() || !valid_name || name.find("..") != std::string::npos || !unit_dir) {
-        std::printf("PS2Wii: rejected invalid VU recording name.\n");
+        std::printf("PS2-to-Wii-Recomp: rejected invalid VU recording name.\n");
         return;
     }
     const std::string recordings_root = g_root + "vu-recordings/";
@@ -237,27 +237,27 @@ void record_uncompiled_vu(const std::string &name, const std::uint8_t *code, std
         std::fclose(existing);
         if (existing_size == static_cast<long>(size)) return;
         if (std::remove(path.c_str()) != 0) {
-            std::printf("PS2Wii: could not replace incomplete VU recording %s.\n", name.c_str());
+            std::printf("PS2-to-Wii-Recomp: could not replace incomplete VU recording %s.\n", name.c_str());
             return;
         }
     }
     std::FILE *file = std::fopen(path.c_str(), "wb");
     if (!file) {
-        std::printf("PS2Wii: could not save VU recording %s.\n", name.c_str());
+        std::printf("PS2-to-Wii-Recomp: could not save VU recording %s.\n", name.c_str());
         return;
     }
     const std::size_t written = std::fwrite(code, 1, size, file);
     const int close_result = std::fclose(file);
     if (written != size || close_result != 0) {
         std::remove(path.c_str());
-        std::printf("PS2Wii: incomplete VU recording %s (%u/%u bytes).\n", name.c_str(), static_cast<unsigned>(written), static_cast<unsigned>(size));
+        std::printf("PS2-to-Wii-Recomp: incomplete VU recording %s (%u/%u bytes).\n", name.c_str(), static_cast<unsigned>(written), static_cast<unsigned>(size));
     }
 }
 
 void record_uncompiled_iop(std::uint32_t pc, const std::uint8_t *ram, std::size_t size) {
     constexpr std::size_t kIopRamBytes = 2u << 20;
     if (g_root.empty() || !ram || size != kIopRamBytes) {
-        std::printf("PS2Wii: rejected invalid IOP snapshot.\n");
+        std::printf("PS2-to-Wii-Recomp: rejected invalid IOP snapshot.\n");
         return;
     }
     std::uint64_t hash = 14695981039346656037ull;
@@ -275,13 +275,13 @@ void record_uncompiled_iop(std::uint32_t pc, const std::uint8_t *ram, std::size_
         const long existing_size = std::ftell(existing);
         std::fclose(existing);
         if (existing_size == static_cast<long>(20 + size)) return;
-        std::printf("PS2Wii: found incomplete IOP snapshot %s; leaving it untouched.\n", name);
+        std::printf("PS2-to-Wii-Recomp: found incomplete IOP snapshot %s; leaving it untouched.\n", name);
         return;
     }
     const std::string temporary_path = path + ".tmp";
     std::FILE *file = std::fopen(temporary_path.c_str(), "wb");
     if (!file) {
-        std::printf("PS2Wii: could not create IOP snapshot %s.\n", name);
+        std::printf("PS2-to-Wii-Recomp: could not create IOP snapshot %s.\n", name);
         return;
     }
     std::uint8_t header[20] = {'P', 'S', '2', 'W', 'I', 'O', 'P', '1'};
@@ -300,10 +300,10 @@ void record_uncompiled_iop(std::uint32_t pc, const std::uint8_t *ram, std::size_
     const int close_result = std::fclose(file);
     if (header_written != sizeof header || ram_written != size || flush_result != 0 || close_result != 0 || std::rename(temporary_path.c_str(), path.c_str()) != 0) {
         std::remove(temporary_path.c_str());
-        std::printf("PS2Wii: failed to finish IOP snapshot %s.\n", name);
+        std::printf("PS2-to-Wii-Recomp: failed to finish IOP snapshot %s.\n", name);
         return;
     }
-    std::printf("PS2Wii: saved IOP snapshot %s for PC %08X.\n", name, pc);
+    std::printf("PS2-to-Wii-Recomp: saved IOP snapshot %s for PC %08X.\n", name, pc);
 }
 
 void queue_trace_stage(const char *stage) {
@@ -581,7 +581,7 @@ void *run_game(void *) {
         char stage[256];
         std::snprintf(stage, sizeof stage, "guest_stop %.240s", ps2::halt_reason().c_str());
         trace_stage(stage);
-        std::printf("PS2Wii: %s\n", ps2::halt_reason().c_str());
+        std::printf("PS2-to-Wii-Recomp: %s\n", ps2::halt_reason().c_str());
         // run() also returns zero after an unsupported EE, IOP or VU path.
         if (ps2::halt_reason() != "Exit" && !g_game_result) g_game_result = 1;
     }
@@ -664,7 +664,7 @@ int main(int, char **) {
     fatMountSimple("usb", &__io_usbstorage);
     trace_stage("usb_mount_returned");
     init_video();
-    std::printf("PS2Wii static runtime\nMounting SD/USB and loading the conversion...\n");
+    std::printf("PS2-to-Wii-Recomp static runtime\nMounting SD/USB and loading the conversion...\n");
     if (!ps2::initialize_memory()) print_error("Could not allocate PS2 main RAM from Wii MEM2.");
     trace_stage("ee_memory_initialized");
 
@@ -1009,7 +1009,7 @@ int main(int, char **) {
     trace_stage(counter_stage);
 #endif
     flush_trace_file();
-    std::printf("\nPS2Wii: game stopped (%d).\nPress HOME to return to the Wii Menu.\n", g_game_result);
+    std::printf("\nPS2-to-Wii-Recomp: game stopped (%d).\nPress HOME to return to the Wii Menu.\n", g_game_result);
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
     SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
 #endif
