@@ -1,5 +1,6 @@
 #include "ps2wii/input.hpp"
 #include "ps2wii/controls.hpp"
+#include "ps2wii/vu_recording.hpp"
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
 #include "ps2wii/trace_history.hpp"
 #endif
@@ -219,10 +220,9 @@ void request_trace_sync() {
 #endif
 
 void record_uncompiled_vu(const std::string &name, const std::uint8_t *code, std::size_t size) {
-    const bool valid_name = name.size() == 25 && name[16] == '_' && name.compare(21, 4, ".bin") == 0 &&
-                            name.find_first_not_of("0123456789ABCDEFabcdef_.") == std::string::npos;
-    const char *unit_dir = size == 4096 ? "vu0-recordings/" : size == 16384 ? "vu1-recordings/" : nullptr;
-    if (g_root.empty() || !valid_name || name.find("..") != std::string::npos || !unit_dir) {
+    const char *unit_dir = ps2wii::vu_recording_directory(name, size);
+    if (g_root.empty() || !code || !unit_dir) {
+        trace_stage("vu_recording_invalid");
         std::printf("PS2-to-Wii-Recomp: rejected invalid VU recording name.\n");
         return;
     }
@@ -235,22 +235,30 @@ void record_uncompiled_vu(const std::string &name, const std::uint8_t *code, std
         std::fseek(existing, 0, SEEK_END);
         const long existing_size = std::ftell(existing);
         std::fclose(existing);
-        if (existing_size == static_cast<long>(size)) return;
+        if (existing_size == static_cast<long>(size)) {
+            trace_stage("vu_recording_already_present");
+            return;
+        }
         if (std::remove(path.c_str()) != 0) {
+            trace_stage("vu_recording_replace_failed");
             std::printf("PS2-to-Wii-Recomp: could not replace incomplete VU recording %s.\n", name.c_str());
             return;
         }
     }
     std::FILE *file = std::fopen(path.c_str(), "wb");
     if (!file) {
+        trace_stage("vu_recording_open_failed");
         std::printf("PS2-to-Wii-Recomp: could not save VU recording %s.\n", name.c_str());
         return;
     }
     const std::size_t written = std::fwrite(code, 1, size, file);
     const int close_result = std::fclose(file);
     if (written != size || close_result != 0) {
+        trace_stage("vu_recording_write_failed");
         std::remove(path.c_str());
         std::printf("PS2-to-Wii-Recomp: incomplete VU recording %s (%u/%u bytes).\n", name.c_str(), static_cast<unsigned>(written), static_cast<unsigned>(size));
+    } else {
+        trace_stage(size == 4096 ? "vu0_recording_saved" : "vu1_recording_saved");
     }
 }
 
@@ -1010,9 +1018,8 @@ int main(int, char **) {
 #endif
     flush_trace_file();
     std::printf("\nPS2-to-Wii-Recomp: game stopped (%d).\nPress HOME to return to the Wii Menu.\n", g_game_result);
-#if defined(PS2WII_BOOT_DIAGNOSTICS)
-    SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
-#endif
+    // Stay on the completed diagnostic until HOME or the host time limit.
+    // An isolated target may have no Wii system menu to return to.
     for (;;) {
         WPAD_ScanPads();
         if (WPAD_ButtonsDown(0) & WPAD_BUTTON_HOME) SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
