@@ -13,6 +13,7 @@ The project is **vibe coded**. We welcome human-written and AI-assisted contribu
 Use your own authorized inputs. Keep game files, firmware, extracted data, generated game code, binaries, saves, captures and private logs outside Git. The conversion path must use compiled PowerPC code. Dolphin is optional for testing generated Wii executables.
 News : (F8KELIFE93) a menu is on development with Claude AI. It is compatible with GameCube controllers, Classic Controllers, and Wii Remotes + Nunchuks.
 The ultimate goal is to get GTA San Andreas running on the Wii.
+I am currently trying to recompile Gran Turismo 3 A-Spec. Haisom is attempting to run Shadow of the Colossus. It’s a major challenge, but we can do it. P.S. I’m 12 years old.
 
 ## Support the project
 
