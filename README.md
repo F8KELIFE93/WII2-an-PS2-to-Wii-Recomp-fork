@@ -19,3 +19,4 @@ You can [support development on Patreon](https://www.patreon.com/c/PS2toWiiRecom
 ---
 
 [License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Research references](https://github.com/Haisom/PS2-to-Wii-Recomp/wiki/References)
+News : (F8KELIFE93) a menu is on development with Claude AI
