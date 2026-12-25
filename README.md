@@ -11,6 +11,7 @@ An experimental converter for translating PlayStation 2 software into native Wii
 The project is **vibe coded**. We welcome human-written and AI-assisted contributions. See [Contributing](CONTRIBUTING.md) for the project rules and [the wiki](https://github.com/Haisom/PS2-to-Wii-Recomp/wiki/Contributing) for testing and documentation.
 
 Use your own authorized inputs. Keep game files, firmware, extracted data, generated game code, binaries, saves, captures and private logs outside Git. The conversion path must use compiled PowerPC code. Dolphin is optional for testing generated Wii executables.
+News : (F8KELIFE93) a menu is on development with Claude AI. It is compatible with GameCube controllers, Classic Controllers, and Wii Remotes + Nunchuks.
 
 ## Support the project
 
@@ -19,4 +20,4 @@ You can [support development on Patreon](https://www.patreon.com/c/PS2toWiiRecom
 ---
 
 [License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Research references](https://github.com/Haisom/PS2-to-Wii-Recomp/wiki/References)
-News : (F8KELIFE93) a menu is on development with Claude AI. It is compatible with GameCube controllers, Classic Controllers, and Wii Remotes + Nunchuks.
+
